@@ -149,6 +149,8 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
 
     var playback by mutableStateOf(PlaybackState())
         private set
+    var playbackGainFallback by mutableStateOf<PlaybackGainFallback?>(null)
+        private set
     private var player: MediaController? = null
     private var deletingTakeId: String? = null
     private val controllerFuture = MediaController.Builder(
@@ -166,6 +168,9 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
         observe { dao.stores().collect { stores = it } }
         observe { dao.machines().collect { machines = it } }
         observe { dao.mics().collect { mics = it.map(MicRow::model) } }
+        viewModelScope.launch {
+            PlaybackService.playbackGainFallback.collect { playbackGainFallback = it }
+        }
         controllerFuture.addListener({
             runCatching { controllerFuture.get() }
                 .onSuccess { controller ->

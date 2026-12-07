@@ -248,6 +248,7 @@ internal fun PlaybackVolumeControl(model: RecorderViewModel) {
         "${db.keyLabel()} dB（$percentLabel%）"
     }
     DbControl("再生音量", display, db, playbackGainRange, onChange = model::changePlaybackGain)
+    PlaybackGainNotice(model)
 }
 
 @Composable
