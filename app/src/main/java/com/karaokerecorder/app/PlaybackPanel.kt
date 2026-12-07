@@ -43,10 +43,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -106,7 +104,6 @@ internal fun PlaybackPanel(model: RecorderViewModel) {
                     Icon(painterResource(R.drawable.ic_volume), contentDescription = "再生音量")
                 }
             }
-            PlaybackGainNotice(model)
             if (state.durationMs > 0) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(position.durationLabel(), style = MaterialTheme.typography.labelSmall)
@@ -133,19 +130,6 @@ internal fun PlaybackPanel(model: RecorderViewModel) {
             confirmButton = {
                 IconButton(onClick = { showVolume = false }) { Icon(Icons.Default.Close, contentDescription = "閉じる") }
             },
-        )
-    }
-}
-
-@Composable
-internal fun PlaybackGainNotice(model: RecorderViewModel) {
-    if (model.playback.takeId == null) return
-    model.playbackGainFallback?.let { fallback ->
-        Text(
-            fallback.message,
-            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
         )
     }
 }

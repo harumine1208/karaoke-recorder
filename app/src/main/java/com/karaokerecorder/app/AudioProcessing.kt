@@ -14,9 +14,6 @@ internal val manualGainRange = -48..6
 internal val automaticTargetRange = -42..-20
 internal val limiterCeilingRange = -24..-3
 internal val limiterKneeRange = 1..12
-internal const val PLAYBACK_MUTE = -61
-internal val playbackGainRange = PLAYBACK_MUTE..18
-
 internal fun amplitude(db: Int) = 10f.pow(db / 20f)
 
 internal data class CaptureDynamics(

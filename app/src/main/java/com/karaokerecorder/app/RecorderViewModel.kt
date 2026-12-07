@@ -17,7 +17,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
-import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -117,7 +116,7 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
         )
     })
         private set
-    var playbackGainDb by mutableIntStateOf(prefs.readPlaybackGainDb())
+    var playbackVolume by mutableIntStateOf(prefs.readPlaybackVolume())
         private set
     var keyShift by mutableIntStateOf(0)
         private set
@@ -149,9 +148,8 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
 
     var playback by mutableStateOf(PlaybackState())
         private set
-    var playbackGainFallback by mutableStateOf<PlaybackGainFallback?>(null)
-        private set
     private var player: MediaController? = null
+    private var playbackConnectionError: Exception? = null
     private var deletingTakeId: String? = null
     private val controllerFuture = MediaController.Builder(
         app, SessionToken(app, ComponentName(app, PlaybackService::class.java)),
@@ -168,23 +166,21 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
         observe { dao.stores().collect { stores = it } }
         observe { dao.machines().collect { machines = it } }
         observe { dao.mics().collect { mics = it.map(MicRow::model) } }
-        viewModelScope.launch {
-            PlaybackService.playbackGainFallback.collect { playbackGainFallback = it }
-        }
         controllerFuture.addListener({
-            runCatching { controllerFuture.get() }
-                .onSuccess { controller ->
-                    player = controller
+            if (!controllerFuture.isCancelled) {
+                try {
+                    val controller = controllerFuture.get()
+                    controller.volume = playbackVolume / 100f
                     controller.addListener(object : Player.Listener {
                         override fun onEvents(player: Player, events: Player.Events) = readPlayback()
-                        override fun onPlayerError(error: PlaybackException) {
-                            showMessage("音声を再生できませんでした")
-                            Log.w("Recorder", "Playback failed", error)
-                        }
                     })
+                    player = controller
                     readPlayback()
+                } catch (error: Exception) {
+                    playbackConnectionError = error
+                    PlaybackDiagnostics.report("プレイヤーに接続できませんでした", error, preservePrevious = true)
                 }
-                .onFailure { Log.w("Recorder", "Cannot connect to playback", it) }
+            }
         }, ContextCompat.getMainExecutor(app))
         viewModelScope.launch {
             while (isActive) {
@@ -265,9 +261,10 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
         }
     }
 
-    fun changePlaybackGain(value: Int) {
-        playbackGainDb = value.coerceIn(playbackGainRange)
-        prefs.edit { putInt(PLAYBACK_GAIN_PREF, playbackGainDb) }
+    fun changePlaybackVolume(value: Int) {
+        playbackVolume = value.coerceIn(0, 100)
+        player?.volume = playbackVolume / 100f
+        prefs.edit { putInt(PLAYBACK_VOLUME_PREF, playbackVolume) }
     }
 
     fun selectEnvironment(sessionId: String?) {
@@ -632,40 +629,50 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
 
     fun play(song: Song, take: Recording, queue: List<Recording>, seekMs: Long? = null) {
         if (recordingBusy || capture != null || take.id == deletingTakeId) return
-        val controller = player ?: return showMessage("プレイヤーに接続できません")
-        if (controller.currentMediaItem?.mediaId == take.id && controller.playbackState != Player.STATE_IDLE) {
-            if (seekMs != null) {
-                controller.seekTo(seekMs)
-                controller.play()
-            } else {
-                togglePlayback()
-            }
+        val controller = player
+        if (controller == null) {
+            val error = playbackConnectionError
+            if (error == null) showMessage("プレイヤーに接続できません")
+            else PlaybackDiagnostics.report("プレイヤーに接続できませんでした", error, preservePrevious = true)
             return
         }
-        val context = if (queue.any { it.id == take.id }) queue else listOf(take)
-        val items = context.mapNotNull { candidate ->
-            candidate.filePath?.takeIf { candidate.id != deletingTakeId }?.let { path ->
-                MediaItem.Builder().setMediaId(candidate.id).setUri(files.resolve(path).toUri())
-                    .setMediaMetadata(
-                        MediaMetadata.Builder().setTitle(song.title)
-                            .setArtist(song.artist).setSubtitle(takeSubtitle(candidate)).build(),
-                    ).build()
+        playbackCommand {
+            if (controller.currentMediaItem?.mediaId == take.id && controller.playbackState != Player.STATE_IDLE) {
+                if (seekMs != null) {
+                    controller.seekTo(seekMs)
+                    controller.play()
+                } else {
+                    togglePlayback()
+                }
+                return
             }
+            val context = if (queue.any { it.id == take.id }) queue else listOf(take)
+            val items = context.mapNotNull { candidate ->
+                candidate.filePath?.takeIf { candidate.id != deletingTakeId }?.let { path ->
+                    MediaItem.Builder().setMediaId(candidate.id).setUri(files.resolve(path).toUri())
+                        .setMediaMetadata(
+                            MediaMetadata.Builder().setTitle(song.title)
+                                .setArtist(song.artist).setSubtitle(takeSubtitle(candidate)).build(),
+                        ).build()
+                }
+            }
+            val index = items.indexOfFirst { it.mediaId == take.id }
+            check(index >= 0) { "録音ファイルへの参照が見つかりません" }
+            controller.setMediaItems(items, index, seekMs ?: 0)
+            controller.prepare()
+            controller.play()
         }
-        val index = items.indexOfFirst { it.mediaId == take.id }
-        if (index < 0) return showMessage("録音ファイルが見つかりません")
-        controller.setMediaItems(items, index, seekMs ?: 0)
-        controller.prepare()
-        controller.play()
     }
 
     fun togglePlayback() {
         val controller = player ?: return
-        if (controller.playWhenReady && controller.playbackState != Player.STATE_ENDED) controller.pause()
-        else {
-            if (controller.playbackState == Player.STATE_ENDED) controller.seekToDefaultPosition()
-            if (controller.playbackState == Player.STATE_IDLE) controller.prepare()
-            controller.play()
+        playbackCommand {
+            if (controller.playWhenReady && controller.playbackState != Player.STATE_ENDED) controller.pause()
+            else {
+                if (controller.playbackState == Player.STATE_ENDED) controller.seekToDefaultPosition()
+                if (controller.playbackState == Player.STATE_IDLE) controller.prepare()
+                controller.play()
+            }
         }
     }
 
@@ -703,6 +710,14 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
             controller.playWhenReady && controller.playbackState in Player.STATE_BUFFERING..Player.STATE_READY,
             controller.currentPosition.coerceAtLeast(0), controller.duration.coerceAtLeast(0),
         )
+    }
+
+    private inline fun playbackCommand(action: () -> Unit) {
+        try {
+            action()
+        } catch (error: RuntimeException) {
+            PlaybackDiagnostics.report("音声を再生できませんでした", error)
+        }
     }
 
     fun showMessage(value: String) { message = value }

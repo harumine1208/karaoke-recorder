@@ -241,14 +241,14 @@ internal fun RecordingGainControl(model: RecorderViewModel, mode: GainMode) {
 
 @Composable
 internal fun PlaybackVolumeControl(model: RecorderViewModel) {
-    val db = model.playbackGainDb
-    val display = if (db == PLAYBACK_MUTE) "ミュート（−∞ dB）" else {
-        val percent = amplitude(db) * 100
-        val percentLabel = if (percent < 1) String.format(Locale.ROOT, "%.1f", percent) else percent.roundToInt().toString()
-        "${db.keyLabel()} dB（$percentLabel%）"
-    }
-    DbControl("再生音量", display, db, playbackGainRange, onChange = model::changePlaybackGain)
-    PlaybackGainNotice(model)
+    Text("再生音量 ${model.playbackVolume}%", style = MaterialTheme.typography.bodyMedium)
+    Slider(
+        value = model.playbackVolume.toFloat(),
+        onValueChange = { model.changePlaybackVolume(it.roundToInt()) },
+        valueRange = 0f..100f,
+        modifier = Modifier.semantics { contentDescription = "再生音量" },
+    )
+    Text("再生の不具合対応のため、ブーストは停止中です。", style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable

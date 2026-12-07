@@ -1,6 +1,8 @@
 package com.karaokerecorder.app
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.content.pm.ActivityInfo
 import android.view.OrientationEventListener
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -47,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -55,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -128,9 +133,29 @@ class MainActivity : ComponentActivity() {
                         model.start()
                     } else microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
                 }
+                val playbackFailure by PlaybackDiagnostics.failure.collectAsState()
+                playbackFailure?.let { PlaybackFailureDialog(it) }
             }
         }
     }
+}
+
+@Composable
+private fun PlaybackFailureDialog(details: String) {
+    val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
+    AlertDialog(
+        onDismissRequest = PlaybackDiagnostics::clear,
+        title = { Text("再生エラー") },
+        text = { Text(details, Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) },
+        confirmButton = {
+            TextButton(onClick = PlaybackDiagnostics::clear) { Text("閉じる") }
+        },
+        dismissButton = {
+            TextButton(onClick = { clipboard?.setPrimaryClip(ClipData.newPlainText("再生エラー", details)) }) {
+                Text("詳細をコピー")
+            }
+        },
+    )
 }
 
 private enum class Tab(val label: String, val icon: ImageVector) {
