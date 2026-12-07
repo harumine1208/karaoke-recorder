@@ -3,7 +3,7 @@ name: Android APK
 on:
   push:
     branches: ['**']
-    tags: ['**']
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -27,6 +27,8 @@ jobs:
       - name: Install Android SDK
         run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
       - name: Build APKs and run lint
+        env:
+          VERSION_CODE: ${{ github.run_number }}
         run: ./gradlew --no-daemon :app:assembleDebug :app:assembleRelease :app:lintDebug
       - name: Upload debug APK
         uses: actions/upload-artifact@v7
@@ -56,20 +58,38 @@ jobs:
         with:
           name: karaoke-recorder-release
           path: dist
+      - name: Install Android SDK build tools
+        run: sdkmanager "build-tools;35.0.0"
+      - name: Sign APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/release.keystore
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
+            --ks /tmp/release.keystore \
+            --ks-pass "pass:$ANDROID_KEYSTORE_PASSWORD" \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --key-pass "pass:$ANDROID_KEY_PASSWORD" \
+            --out dist/karaoke-recorder.apk \
+            dist/app-release-unsigned.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify dist/karaoke-recorder.apk
+          rm /tmp/release.keystore dist/app-release-unsigned.apk
       - name: Attach APK to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          apk=dist/karaoke-recorder-unsigned.apk
-          mv dist/app-release-unsigned.apk "$apk"
+          apk=dist/karaoke-recorder.apk
           if assets=$(gh release view --json assets --jq '.assets[].name' -- "$TAG"); then
             if ! grep -Fxq "${apk##*/}" <<< "$assets"; then
               gh release upload -- "$TAG" "$apk"
             fi
           else
-            gh release create --verify-tag --prerelease \
-              --notes '第0段階の未署名 APK です。端末にインストールするには署名が必要です。' \
+            gh release create --verify-tag \
+              --notes 'カラオケレコーダー APK です。Obtainium から更新できます。' \
               -- "$TAG" "$apk"
           fi
