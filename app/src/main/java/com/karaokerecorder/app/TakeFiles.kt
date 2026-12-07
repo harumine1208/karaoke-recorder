@@ -14,6 +14,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
+import java.util.Locale
 
 internal class TakeFiles(private val context: Context) {
     private fun root(): File = File(
@@ -105,7 +106,7 @@ internal object M4aTags {
             readText(itemList, "©grp"), track, embeddedJson(itemList))
     }
 
-    fun write(file: File, song: Song, take: Recording, environment: TakeEnvironment?) {
+    private fun write(file: File, song: Song, take: Recording, environment: TakeEnvironment?, gainStats: CaptureGainStats?) {
         val summary = listOfNotNull(
             "曲: ${song.title}", "アーティスト: ${song.artist}", "種別: ${take.type.label}",
             "日時: ${take.recordedAt}", "テイク: ${take.takeNumber}", "キー: ${take.keyShift.keyLabel()}",
@@ -120,6 +121,8 @@ internal object M4aTags {
                 listOf(it.positionMs.durationLabel(), it.label, it.memo).filter(String::isNotBlank).joinToString(" ")
             },
             "ゲイン: ${take.audio.gainMode.label}",
+            take.audio.appliedGainDb?.let { "最終適用ゲイン: ${formatGain(it)} dB" },
+            "アプリ: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
         ).joinToString(" / ")
         val track = if (take.takeNumber <= 65535) {
             atom("trkn", atom("data", bytes {
@@ -130,7 +133,7 @@ internal object M4aTags {
             }))
         } else byteArrayOf()
         val standard = tag("©nam", song.title) + tag("©ART", song.artist) + tag("©day", take.recordedAt.toString()) +
-            tag("©grp", take.type.label) + tag("©cmt", summary) + track
+            tag("©grp", take.type.label) + track
         val handler = atom("hdlr", bytes {
             writeLong(0)
             writeBytes("mdirappl")
@@ -140,9 +143,23 @@ internal object M4aTags {
         RandomAccessFile(file, "rw").use { audio ->
             val length = audio.length()
             val box = checkNotNull(movie(audio)) { "MP4 に moov ボックスがありません" }
-            val current = TakeMetadata.snapshot(song, take, environment)
+            val current = TakeMetadata.snapshot(song, take, environment, gainStats)
             val oldItems = items(box.payload)
             val structured = TakeMetadata.update(oldItems?.let(::embeddedJson), current)
+            val gainSummary = structured.obj("recording")?.obj("audio")?.obj("gain_processing")?.let { gain ->
+                val start = gain.int("configured_start_db")
+                val end = gain.int("configured_end_db")
+                listOfNotNull(
+                    if (start != null && end != null) "設定ゲイン: ${start.keyLabel()} → ${end.keyLabel()} dB" else null,
+                    gain.int("auto_target_rms_dbfs")?.let { "自動目標 RMS: $it dBFS" },
+                    gain.int("limiter_ceiling_dbfs")?.let { "録音ピーク上限: $it dBFS" },
+                    gain.int("limiter_knee_db")?.let { "抑制開始: 上限の $it dB 手前" },
+                    gain.float("effective_take_gain_db")?.let { "テイク全体の実効ゲイン: ${formatGain(it)} dB" },
+                    gain.int("limited_blocks")?.let { "抑制ブロック数: $it" },
+                    gain.int("input_clipped_blocks")?.let { "入力クリップブロック数: $it" },
+                ).joinToString(separator = " / ", prefix = " / ")
+            }.orEmpty()
+            val comment = tag("©cmt", summary + gainSummary)
             val extra = atom("----", atom("mean", ByteArray(4) + DOMAIN.toByteArray()) +
                 atom("name", ByteArray(4) + KEY.toByteArray()) + atom("data", bytes {
                     writeInt(1)
@@ -156,7 +173,7 @@ internal object M4aTags {
                     if (type !in owned && !(type == "----" && isOwnTag(data))) otherTags.write(atom(type, data))
                 }
             }
-            val metadata = atom("meta", ByteArray(4) + handler + atom("ilst", standard + extra + otherTags.toByteArray()))
+            val metadata = atom("meta", ByteArray(4) + handler + atom("ilst", standard + comment + extra + otherTags.toByteArray()))
             val (tracks, oldUserData) = without(box.payload, "udta")
             val (userData, _) = without(oldUserData ?: byteArrayOf(), "meta")
             val updated = atom("moov", tracks + atom("udta", userData + metadata))
@@ -174,6 +191,8 @@ internal object M4aTags {
             audio.fd.sync()
         }
     }
+
+    private fun formatGain(db: Float) = String.format(Locale.ROOT, "%+.1f", db)
 
     private data class Movie(val offset: Long, val size: Long, val payload: ByteArray)
 
@@ -239,12 +258,12 @@ internal object M4aTags {
         }
     }
 
-    fun rewrite(file: File, song: Song, take: Recording, environment: TakeEnvironment?): Boolean {
+    fun rewrite(file: File, song: Song, take: Recording, environment: TakeEnvironment?, gainStats: CaptureGainStats? = null): Boolean {
         return runCatching {
             val replacement = File.createTempFile(".tags-", ".pending", file.parentFile)
             try {
                 file.copyTo(replacement, overwrite = true)
-                write(replacement, song, take, environment)
+                write(replacement, song, take, environment, gainStats)
                 Files.move(replacement.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
             } finally {
                 replacement.delete()

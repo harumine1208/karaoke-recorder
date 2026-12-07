@@ -40,8 +40,6 @@ import java.util.UUID
 import kotlin.math.cos
 import kotlin.math.sin
 
-internal val recordingGainRange = -24..12
-
 internal data class RecordingDraft(
     val song: Song,
     val environment: TakeEnvironment?,
@@ -49,6 +47,7 @@ internal data class RecordingDraft(
     val keyShift: Int,
     val gain: GainMode,
     val gainDb: Int,
+    val dynamics: CaptureDynamics,
     val recordedAt: OffsetDateTime = OffsetDateTime.now(),
     val startedAtMs: Long = SystemClock.elapsedRealtime(),
     val markers: List<Marker> = emptyList(),
@@ -106,11 +105,19 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
         private set
     var gainMode by mutableStateOf(if (prefs.getBoolean("auto_gain", true)) GainMode.AUTO else GainMode.MANUAL)
         private set
-    private var manualDb by mutableIntStateOf(prefs.getInt("manual_db", 0).coerceIn(recordingGainRange))
-    private var autoOffsetDb by mutableIntStateOf(prefs.getInt("auto_offset_db", 0).coerceIn(recordingGainRange))
+    private var manualDb by mutableIntStateOf(prefs.getInt("manual_db", DEFAULT_MANUAL_GAIN_DB).coerceIn(manualGainRange))
+    private var autoOffsetDb by mutableIntStateOf(prefs.getInt("auto_offset_db", 0).coerceIn(automaticGainRange))
     val gainDb: Int
         get() = if ((draft?.gain ?: gainMode) == GainMode.AUTO) autoOffsetDb else manualDb
-    var playbackVolume by mutableIntStateOf(prefs.getInt("playback_volume", 100).coerceIn(0, 100))
+    var captureDynamics by mutableStateOf(CaptureDynamics().let { defaults ->
+        CaptureDynamics(
+            prefs.getInt("auto_target_dbfs", defaults.targetDbfs).coerceIn(automaticTargetRange),
+            prefs.getInt("limiter_ceiling_dbfs", defaults.ceilingDbfs).coerceIn(limiterCeilingRange),
+            prefs.getInt("limiter_knee_db", defaults.kneeDb).coerceIn(limiterKneeRange),
+        )
+    })
+        private set
+    var playbackGainDb by mutableIntStateOf(prefs.readPlaybackGainDb())
         private set
     var keyShift by mutableIntStateOf(0)
         private set
@@ -163,7 +170,6 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
             runCatching { controllerFuture.get() }
                 .onSuccess { controller ->
                     player = controller
-                    controller.volume = playbackVolume / 100f
                     controller.addListener(object : Player.Listener {
                         override fun onEvents(player: Player, events: Player.Events) = readPlayback()
                         override fun onPlayerError(error: PlaybackException) {
@@ -228,8 +234,9 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
 
     fun setGainDb(value: Int) {
         if (locked || recordingBusy) return
-        val db = value.coerceIn(recordingGainRange)
-        if ((draft?.gain ?: gainMode) == GainMode.AUTO) {
+        val automatic = (draft?.gain ?: gainMode) == GainMode.AUTO
+        val db = value.coerceIn(if (automatic) automaticGainRange else manualGainRange)
+        if (automatic) {
             autoOffsetDb = db
             prefs.edit { putInt("auto_offset_db", db) }
         } else {
@@ -239,10 +246,23 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
         capture?.gainDb = db
     }
 
-    fun changePlaybackVolume(value: Int) {
-        playbackVolume = value.coerceIn(0, 100)
-        player?.volume = playbackVolume / 100f
-        prefs.edit { putInt("playback_volume", playbackVolume) }
+    fun changeCaptureDynamics(settings: CaptureDynamics) {
+        if (draft != null || recordingBusy) return
+        captureDynamics = CaptureDynamics(
+            settings.targetDbfs.coerceIn(automaticTargetRange),
+            settings.ceilingDbfs.coerceIn(limiterCeilingRange),
+            settings.kneeDb.coerceIn(limiterKneeRange),
+        )
+        prefs.edit {
+            putInt("auto_target_dbfs", captureDynamics.targetDbfs)
+            putInt("limiter_ceiling_dbfs", captureDynamics.ceilingDbfs)
+            putInt("limiter_knee_db", captureDynamics.kneeDb)
+        }
+    }
+
+    fun changePlaybackGain(value: Int) {
+        playbackGainDb = value.coerceIn(playbackGainRange)
+        prefs.edit { putInt(PLAYBACK_GAIN_PREF, playbackGainDb) }
     }
 
     fun selectEnvironment(sessionId: String?) {
@@ -331,7 +351,7 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
         orientationDegrees = -1
         reverseOrientation = false
         day = LocalDate.now()
-        runCapture(RecordingDraft(song, environment(currentSessionId), type, keyShift, gainMode, gainDb), startService = true)
+        runCapture(RecordingDraft(song, environment(currentSessionId), type, keyShift, gainMode, gainDb, captureDynamics), startService = true)
     }
 
     private fun runCapture(options: RecordingDraft, startService: Boolean) {
@@ -344,7 +364,7 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
                 if (startService) ContextCompat.startForegroundService(app, captureIntent)
                 withTimeout(4_000) { CaptureService.ready.first { it } }
                 staged = withContext(Dispatchers.IO) { files.stagingFile() }
-                val engine = AudioCapture(staged, options.type, options.gain, options.gainDb)
+                val engine = AudioCapture(staged, options.type, options.gain, options.gainDb, options.dynamics)
                 capture = engine
                 val audio = engine.record {
                     withContext(Dispatchers.Main) {
@@ -394,7 +414,7 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
                         pending.audio.durationMs, path, markers = draft.markers.filter { it.positionMs <= pending.audio.durationMs },
                         keyShift = draft.keyShift, takeNumber = number, audio = pending.audio.settings,
                     )
-                    tagsWritten = M4aTags.rewrite(pending.file, draft.song, take, draft.environment)
+                    tagsWritten = M4aTags.rewrite(pending.file, draft.song, take, draft.environment, pending.audio.gainStats)
                     dao.insert(RecordingRow(take))
                     files.publish(pending.file, path)
                     take

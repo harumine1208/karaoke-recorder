@@ -15,30 +15,18 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.coroutines.coroutineContext
-import kotlin.math.abs
-import kotlin.math.exp
-import kotlin.math.log10
 import kotlin.math.max
-import kotlin.math.pow
-import kotlin.math.roundToInt
 
 internal enum class CaptureAction { SAVE, DISCARD, RETAKE }
 
-internal data class AudioLevels(
-    val leftDb: Int = -60,
-    val rightDb: Int = -60,
-    val peakDb: Int = -60,
-    val clippedBlocks: Int = 0,
-    val gainDb: Float = 0f,
-)
-
-internal data class CapturedAudio(val durationMs: Long, val settings: AudioSettings)
+internal data class CapturedAudio(val durationMs: Long, val settings: AudioSettings, val gainStats: CaptureGainStats)
 
 internal class AudioCapture(
     val file: File,
     private val type: RecordingType,
     private val gainMode: GainMode,
     initialGainDb: Int,
+    private val dynamics: CaptureDynamics,
 ) {
     @Volatile var action: CaptureAction? = null
     @Volatile var gainDb = initialGainDb
@@ -86,8 +74,8 @@ internal class AudioCapture(
             try {
                 mic.startRecording()
                 check(mic.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "マイクを開始できません" }
+                val signal = CaptureGainProcessor(channelCount, sampleRate, gainMode, dynamics, gainDb)
                 onStarted()
-                val signal = GainProcessor(channelCount, gainMode)
                 val samples = ShortArray(1024 * channelCount)
                 val info = MediaCodec.BufferInfo()
                 while (action == null) {
@@ -114,7 +102,8 @@ internal class AudioCapture(
                 muxer.stop()
                 return CapturedAudio(
                     frameCount * 1000 / sampleRate,
-                    AudioSettings(type.channels, gainMode, sampleRate, type.channels.bitrateKbps, meter.value.gainDb),
+                    AudioSettings(type.channels, gainMode, sampleRate, type.channels.bitrateKbps, signal.lastAppliedDb),
+                    signal.stats(),
                 )
             } finally {
                 if (action == CaptureAction.DISCARD || action == CaptureAction.RETAKE) {
@@ -170,45 +159,4 @@ internal class AudioCapture(
             }
         }
     }
-}
-
-private class GainProcessor(private val channels: Int, private val mode: GainMode) {
-    private var automaticGain = 1f
-    private var heldPeak = 0
-    private var clippedBlocks = 0
-
-    fun process(samples: ShortArray, count: Int, gainDb: Int): AudioLevels {
-        var inputPeak = 0
-        var squareSum = 0.0
-        for (index in 0 until count) {
-            val sample = samples[index].toInt()
-            inputPeak = max(inputPeak, abs(sample))
-            squareSum += sample.toDouble() * sample
-        }
-        if (inputPeak >= 32760) clippedBlocks++
-        val seconds = count.toFloat() / (channels * 48_000)
-        val rms = kotlin.math.sqrt(squareSum / count).toFloat() / 32768
-        if (mode == GainMode.AUTO && rms > 0.005f) {
-            val target = (0.125f / rms).coerceIn(0.25f, 4f)
-            val timeConstant = if (target < automaticGain) 1f else 5f
-            automaticGain += (target - automaticGain) * (1f - exp(-seconds / timeConstant))
-        }
-        val gain = automaticGain * 10f.pow(gainDb / 20f)
-        val blockGain = if (mode == GainMode.AUTO && inputPeak > 0) minOf(gain, 31_000f / inputPeak) else gain
-        var left = 0
-        var right = 0
-        var clippedOutput = false
-        for (index in 0 until count) {
-            val scaled = (samples[index] * blockGain).roundToInt()
-            if (scaled !in -32768..32767) clippedOutput = true
-            val sample = scaled.coerceIn(-32768, 32767)
-            samples[index] = sample.toShort()
-            if (index % channels == 0) left = max(left, abs(sample)) else right = max(right, abs(sample))
-        }
-        if (clippedOutput && inputPeak < 32760) clippedBlocks++
-        heldPeak = max(heldPeak, max(left, right))
-        return AudioLevels(db(left), db(right), db(heldPeak), clippedBlocks, 20 * log10(blockGain))
-    }
-
-    private fun db(peak: Int) = if (peak == 0) -60 else (20 * log10(peak / 32768f)).roundToInt().coerceAtLeast(-60)
 }

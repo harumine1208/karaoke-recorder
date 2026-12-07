@@ -148,14 +148,15 @@ private fun SignalPreview(draft: RecordingDraft, elapsed: Long, levels: AudioLev
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Meter(if (stereo) "L" else "MONO", levels.leftDb)
             if (stereo) Meter("R", levels.rightDb)
-            Text("ピーク ${levels.peakDb} dBFS / クリップ ${levels.clippedBlocks}",
+            Text("ピーク ${levels.peakDb} dBFS / 入力クリップ ${levels.clippedBlocks} / ピーク抑制 ${levels.limitedBlocks}",
                 style = MaterialTheme.typography.labelSmall,
                 color = if (levels.clippedBlocks > 0) Color(0xFFFF7777) else MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+    val appliedGain = levels.gainDb?.let { String.format(Locale.ROOT, "%+.1f dB", it) } ?: "—"
     Text(
-        "ゲイン ${draft.gain.label} " + String.format(Locale.ROOT, "%+.1f dB　%s 48 kHz　%.1f MB（概算）",
-            levels.gainDb, channels.label, estimatedMb),
+        "適用ゲイン ${draft.gain.label} $appliedGain　" + String.format(Locale.ROOT, "%s 48 kHz　%.1f MB（概算）",
+            channels.label, estimatedMb),
         Modifier.padding(top = 8.dp),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,

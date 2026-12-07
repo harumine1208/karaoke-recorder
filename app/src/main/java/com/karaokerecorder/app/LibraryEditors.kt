@@ -204,6 +204,7 @@ private fun MasterInput(label: String, value: String, names: List<String>, updat
 
 @Composable
 internal fun GainSettings(model: RecorderViewModel) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
     Text("録音ゲイン", style = MaterialTheme.typography.titleMedium)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         GainMode.entries.forEach { mode ->
@@ -211,31 +212,74 @@ internal fun GainSettings(model: RecorderViewModel) {
         }
     }
     RecordingGainControl(model, model.gainMode)
+    TextButton(onClick = { expanded = !expanded }) {
+        Text(if (expanded) "録音の詳細設定を閉じる" else "録音の詳細設定")
+    }
+    if (expanded) {
+        val dynamics = model.captureDynamics
+        val enabled = !model.recordingBusy
+        if (model.gainMode == GainMode.AUTO) {
+            DbControl("自動ゲインの目標（RMS）", "${dynamics.targetDbfs} dBFS", dynamics.targetDbfs, automaticTargetRange, enabled) {
+                model.changeCaptureDynamics(model.captureDynamics.copy(targetDbfs = it))
+            }
+        }
+        DbControl("録音ピークの上限", "${dynamics.ceilingDbfs} dBFS", dynamics.ceilingDbfs, limiterCeilingRange, enabled) {
+            model.changeCaptureDynamics(model.captureDynamics.copy(ceilingDbfs = it))
+        }
+        DbControl("リミッターのかかり始め", "上限の ${dynamics.kneeDb} dB 手前", dynamics.kneeDb, limiterKneeRange, enabled) {
+            model.changeCaptureDynamics(model.captureDynamics.copy(kneeDb = it))
+        }
+    }
 }
 
 @Composable
 internal fun RecordingGainControl(model: RecorderViewModel, mode: GainMode) {
     val label = if (mode == GainMode.AUTO) "自動ゲイン補正" else "固定ゲイン"
-    Text("$label ${model.gainDb.keyLabel()} dB", style = MaterialTheme.typography.bodyMedium)
-    Slider(
-        value = model.gainDb.toFloat(),
-        onValueChange = { model.setGainDb(it.roundToInt()) },
-        enabled = !model.recordingBusy,
-        valueRange = recordingGainRange.first.toFloat()..recordingGainRange.last.toFloat(),
-        steps = recordingGainRange.last - recordingGainRange.first - 1,
-        modifier = Modifier.semantics { contentDescription = label },
-    )
+    val range = if (mode == GainMode.AUTO) automaticGainRange else manualGainRange
+    DbControl(label, "${model.gainDb.keyLabel()} dB", model.gainDb, range, !model.recordingBusy, model::setGainDb)
 }
 
 @Composable
 internal fun PlaybackVolumeControl(model: RecorderViewModel) {
-    Text("再生音量 ${model.playbackVolume}%", style = MaterialTheme.typography.bodyMedium)
-    Slider(
-        value = model.playbackVolume.toFloat(),
-        onValueChange = { model.changePlaybackVolume(it.roundToInt()) },
-        valueRange = 0f..100f,
-        modifier = Modifier.semantics { contentDescription = "再生音量" },
-    )
+    val db = model.playbackGainDb
+    val display = if (db == PLAYBACK_MUTE) "ミュート（−∞ dB）" else {
+        val percent = amplitude(db) * 100
+        val percentLabel = if (percent < 1) String.format(Locale.ROOT, "%.1f", percent) else percent.roundToInt().toString()
+        "${db.keyLabel()} dB（$percentLabel%）"
+    }
+    DbControl("再生音量", display, db, playbackGainRange, onChange = model::changePlaybackGain)
+}
+
+@Composable
+private fun DbControl(
+    label: String,
+    display: String,
+    value: Int,
+    range: IntRange,
+    enabled: Boolean = true,
+    onChange: (Int) -> Unit,
+) {
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(label, style = MaterialTheme.typography.bodyMedium)
+                Text(display, style = MaterialTheme.typography.bodyMedium)
+            }
+            IconButton(
+                onClick = { onChange(value - 1) }, enabled = enabled && value > range.first,
+                modifier = Modifier.semantics { contentDescription = "$label を下げる" },
+            ) { Text("−") }
+            IconButton(
+                onClick = { onChange(value + 1) }, enabled = enabled && value < range.last,
+                modifier = Modifier.semantics { contentDescription = "$label を上げる" },
+            ) { Text("+") }
+        }
+        Slider(
+            value = value.toFloat(), onValueChange = { onChange(it.roundToInt()) }, enabled = enabled,
+            valueRange = range.first.toFloat()..range.last.toFloat(),
+            modifier = Modifier.semantics { contentDescription = label },
+        )
+    }
 }
 
 @Composable

@@ -11,7 +11,7 @@ internal object TakeMetadata {
     const val SCHEMA = "karaoke-recorder/recording"
     private const val VERSION = 1
 
-    fun snapshot(song: Song, take: Recording, environment: TakeEnvironment?): JsonObject = json(
+    fun snapshot(song: Song, take: Recording, environment: TakeEnvironment?, gainStats: CaptureGainStats? = null): JsonObject = json(
         "schema" to SCHEMA,
         "schema_version" to VERSION,
         "app_version" to BuildConfig.VERSION_NAME,
@@ -31,7 +31,21 @@ internal object TakeMetadata {
             },
             "audio" to with(take.audio) {
                 json("channels" to channels.name.lowercase(), "sample_rate_hz" to sampleRateHz, "bitrate_kbps" to bitrateKbps,
-                    "gain_mode" to gainMode.name.lowercase(), "applied_gain_db" to appliedGainDb)
+                    "gain_mode" to gainMode.name.lowercase(), "applied_gain_db" to appliedGainDb).apply {
+                    // Omit this object on later index-based edits so the parameters measured at capture survive the merge.
+                    gainStats?.let {
+                        add("gain_processing", json(
+                            "configured_start_db" to it.startGainDb,
+                            "configured_end_db" to it.endGainDb,
+                            "auto_target_rms_dbfs" to it.dynamics.targetDbfs.takeIf { gainMode == GainMode.AUTO },
+                            "limiter_ceiling_dbfs" to it.dynamics.ceilingDbfs,
+                            "limiter_knee_db" to it.dynamics.kneeDb,
+                            "effective_take_gain_db" to it.takeGainDb,
+                            "limited_blocks" to it.limitedBlocks,
+                            "input_clipped_blocks" to it.clippedInputBlocks,
+                        ))
+                    }
+                }
             },
         ),
     )
