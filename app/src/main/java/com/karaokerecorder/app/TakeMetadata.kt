@@ -14,6 +14,8 @@ internal object TakeMetadata {
     fun snapshot(song: Song, take: Recording, environment: TakeEnvironment?): JsonObject = json(
         "schema" to SCHEMA,
         "schema_version" to VERSION,
+        "app_version" to BuildConfig.VERSION_NAME,
+        "version_code" to BuildConfig.VERSION_CODE,
         "recording_id" to take.id,
         "recorded_at" to take.recordedAt.toString(),
         "metadata_updated_at" to OffsetDateTime.now().toString(),

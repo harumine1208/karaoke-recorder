@@ -39,6 +39,27 @@ internal class TakeFiles(private val context: Context) {
 
     fun resolve(path: String) = File(root(), path)
 
+    suspend fun <T> delete(path: String, updateIndex: suspend () -> T): T {
+        val file = resolve(path)
+        val pathHash = MessageDigest.getInstance("SHA-256").digest(path.toByteArray())
+            .take(12).joinToString("") { "%02x".format(it) }
+        val staged = File(file.parentFile, ".deleting-$pathHash")
+        if (file.exists()) {
+            check(file.isFile && !staged.exists()) { "録音ファイルを削除できません" }
+            Files.move(file.toPath(), staged.toPath(), ATOMIC_MOVE)
+        }
+        val result = try {
+            updateIndex()
+        } catch (error: Exception) {
+            runCatching {
+                if (staged.exists()) Files.move(staged.toPath(), file.toPath(), ATOMIC_MOVE)
+            }.onFailure(error::addSuppressed)
+            throw error
+        }
+        Files.deleteIfExists(staged.toPath())
+        return result
+    }
+
     fun catalogDirectory() = File(root(), ".catalog")
 
     fun recordings(): List<Pair<File, String>> {

@@ -18,16 +18,20 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
@@ -40,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -59,7 +64,7 @@ internal fun RecordingScreen(song: Song, draft: RecordingDraft, model: RecorderV
     val levels = model.capture?.levels?.collectAsState()?.value ?: AudioLevels()
     val haptic = LocalHapticFeedback.current
 
-    Surface(Modifier.fillMaxSize(), color = if (model.locked) Color.Black else MaterialTheme.colorScheme.surface) {
+    Surface(Modifier.fillMaxSize(), color = Color.Black, contentColor = MaterialTheme.colorScheme.onSurface) {
         if (model.locked) {
             Box(
                 Modifier.fillMaxSize()
@@ -84,11 +89,15 @@ internal fun RecordingScreen(song: Song, draft: RecordingDraft, model: RecorderV
                         if (wide) {
                             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                                 Column(Modifier.weight(1f)) { RecordingHeader(song, draft, model, elapsed) }
-                                Column(Modifier.weight(1f)) { SignalPreview(draft, elapsed, levels) }
+                                Column(Modifier.weight(1f)) {
+                                    SignalPreview(draft, elapsed, levels)
+                                    RecordingGainControl(model, draft.gain)
+                                }
                             }
                         } else {
                             RecordingHeader(song, draft, model, elapsed)
                             SignalPreview(draft, elapsed, levels)
+                            RecordingGainControl(model, draft.gain)
                         }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
@@ -101,16 +110,6 @@ internal fun RecordingScreen(song: Song, draft: RecordingDraft, model: RecorderV
         }
     }
 
-    model.confirmation?.let { confirmation ->
-        val discard = confirmation == RecordingConfirmation.DISCARD
-        AlertDialog(
-            onDismissRequest = model::dismissConfirmation,
-            title = { Text(if (discard) "録音を中止しますか？" else "リテイクしますか？") },
-            text = { Text(if (discard) "今のテイクを破棄して曲画面に戻ります。" else "今のテイクを破棄し、同じ設定で録音をやり直します。") },
-            confirmButton = { TextButton(onClick = model::confirm) { Text(if (discard) "中止する" else "やり直す") } },
-            dismissButton = { TextButton(onClick = model::dismissConfirmation) { Text("録音に戻る") } },
-        )
-    }
 }
 
 @Composable
@@ -179,25 +178,33 @@ private fun Meter(channel: String, db: Int) {
 
 @Composable
 private fun RecordControls(draft: RecordingDraft, model: RecorderViewModel, addMarker: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton(onClick = addMarker, enabled = !model.recordingBusy) {
-                Text(if (draft.markers.isEmpty()) "マーカー" else "マーカー ${draft.markers.size}")
-            }
-            Row {
-                TextButton(onClick = model::rotate, enabled = !model.recordingBusy) { Text("回転") }
-                TextButton(onClick = model::lock, enabled = !model.recordingBusy) { Text("ロック") }
-            }
+    val enabled = !model.recordingBusy
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = addMarker, enabled = enabled) {
+            Icon(Icons.Default.Place, contentDescription = "マーカーを追加（${draft.markers.size}件）")
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            TextButton(onClick = { model.ask(RecordingConfirmation.DISCARD) }, enabled = !model.recordingBusy) { Text("中止") }
-            OutlinedButton(onClick = { model.ask(RecordingConfirmation.RETAKE) }, enabled = !model.recordingBusy) { Text("リテイク") }
-            Button(
-                onClick = model::stop,
-                enabled = !model.recordingBusy,
-                modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB72828), contentColor = Color.White),
-            ) { Text("停止して保存") }
+        IconButton(onClick = model::rotate, enabled = enabled) {
+            Icon(painterResource(R.drawable.ic_rotate), contentDescription = if (model.landscape) "縦向きに切替" else "横向きに切替")
+        }
+        IconButton(onClick = model::lock, enabled = enabled) {
+            Icon(Icons.Default.Lock, contentDescription = "操作をロック")
+        }
+        IconButton(onClick = model::discard, enabled = enabled) {
+            Icon(Icons.Default.Close, contentDescription = "録音を中止")
+        }
+        IconButton(onClick = model::retake, enabled = enabled) {
+            Icon(Icons.Default.Refresh, contentDescription = "リテイク")
+        }
+        FilledIconButton(
+            onClick = model::stop,
+            enabled = enabled,
+            colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFFB72828), contentColor = Color.White),
+        ) {
+            Icon(painterResource(R.drawable.ic_stop), contentDescription = "停止して保存")
         }
     }
 }

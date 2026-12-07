@@ -10,6 +10,13 @@
         android:icon="@drawable/ic_launcher"
         android:theme="@style/Theme.KaraokeRecorder">
         <service android:name=".CaptureService" android:exported="false" android:foregroundServiceType="microphone" />
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.takes"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/take_paths" />
+        </provider>
         <service android:name=".PlaybackService" android:exported="false" android:foregroundServiceType="mediaPlayback">
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaSessionService" />

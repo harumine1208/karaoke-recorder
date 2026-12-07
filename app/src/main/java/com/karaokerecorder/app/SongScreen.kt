@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,10 +26,20 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -40,7 +51,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Slider
 import androidx.compose.runtime.remember
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,6 +64,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -63,32 +74,30 @@ import androidx.core.net.toUri
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SongScreen(song: Song, model: RecorderViewModel, startRecording: () -> Unit) {
+internal fun SongScreen(song: Song, model: RecorderViewModel, modifier: Modifier = Modifier) {
     var filter by rememberSaveable(song.id) { mutableStateOf<RecordingType?>(null) }
-    var showEnvironment by rememberSaveable { mutableStateOf(false) }
     var editSong by rememberSaveable { mutableStateOf(false) }
+    var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
     val takes = model.recordings.filter { it.songId == song.id }.sortedByDescending { it.recordedAt.toInstant() }
     val best = takes.find { it.id == song.bestRecordingId }
     val visible = takes.filter { filter == null || it.type == filter }
     val ratingTake = takes.find { it.id == model.ratingRecordingId }
 
     Scaffold(
+        modifier = modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
                 title = { Text("曲の詳細") },
-                actions = { TextButton(onClick = { editSong = true }) { Text("編集") } },
+                actions = {
+                    IconButton(onClick = { editSong = true }) { Icon(Icons.Default.Edit, contentDescription = "曲の指標を編集") }
+                },
                 navigationIcon = {
                     IconButton(onClick = model::closeSong) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "全曲へ戻る")
                     }
                 },
             )
-        },
-        bottomBar = {
-            Column {
-                PlaybackPanel(model)
-                RecordPanel(model, openEnvironment = { showEnvironment = true }, startRecording)
-            }
         },
     ) { padding ->
         LazyColumn(
@@ -108,10 +117,8 @@ internal fun SongScreen(song: Song, model: RecorderViewModel, startRecording: ()
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            TextButton(onClick = { editSong = true }) {
-                                Text("完成度 ${song.completeness.ratingLabel()}")
-                            }
-                            Text("一般受け ${song.generalAppeal.ratingLabel()}", Modifier.padding(end = 12.dp))
+                            Text("完成度 ${song.completeness.ratingLabel()}", Modifier.padding(vertical = 12.dp))
+                            Text("一般受け ${song.generalAppeal.ratingLabel()}")
                         }
                         HorizontalDivider()
                         BestSummary(best, model) { best?.let { model.play(song, it, visible) } }
@@ -134,15 +141,30 @@ internal fun SongScreen(song: Song, model: RecorderViewModel, startRecording: ()
                 item { Text("テイクはまだありません", Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) }
             }
             items(visible, key = { it.id }) { take ->
-                TakeRow(take, song.originalRange, model.playback.takeId == take.id && model.playback.playing,
-                    play = { model.play(song, take, visible) }, open = { model.openRating(take.id) })
+                TakeRow(
+                    take, song.originalRange, model.playback.takeId == take.id && model.playback.playing,
+                    play = { model.play(song, take, visible) },
+                    edit = { model.openRating(take.id) },
+                    share = { model.shareTake(take) },
+                    delete = { deleteId = take.id },
+                )
             }
             item { Box(Modifier.height(2.dp)) }
         }
     }
 
-    if (showEnvironment) EnvironmentDialog(model) { showEnvironment = false }
     if (editSong) SongEditor(song, song.artist, model) { editSong = false }
+    takes.find { it.id == deleteId }?.let { take ->
+        AlertDialog(
+            onDismissRequest = { deleteId = null },
+            title = { Text("録音を削除しますか？") },
+            text = { Text(takeSubtitle(take)) },
+            confirmButton = {
+                TextButton(onClick = { model.deleteTake(take.id); deleteId = null }, enabled = !model.savingLibrary) { Text("削除") }
+            },
+            dismissButton = { TextButton(onClick = { deleteId = null }) { Text("キャンセル") } },
+        )
+    }
     if (ratingTake != null) {
         TakeDetails(ratingTake, model) { position ->
             model.play(song, ratingTake, visible, position)
@@ -172,13 +194,13 @@ private fun SongHeading(song: Song) {
             Text(song.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Box(Modifier.padding(top = 2.dp).width(28.dp).height(3.dp).background(accent, CircleShape))
             song.spotify?.let { track ->
-                TextButton(onClick = {
+                IconButton(onClick = {
                     try {
                         context.startActivity(Intent(Intent.ACTION_VIEW, track.url.toUri()))
                     } catch (_: ActivityNotFoundException) {
                         Toast.makeText(context, "リンクを開けるアプリがありません", Toast.LENGTH_SHORT).show()
                     }
-                }) { Text("Spotifyで開く") }
+                }) { Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Spotifyで開く") }
             }
         }
     }
@@ -188,7 +210,7 @@ private fun SongHeading(song: Song) {
 private fun BestSummary(best: Recording?, model: RecorderViewModel, play: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().then(
-            if (best == null) Modifier else Modifier.clickable { model.openRating(best.id) },
+            if (best == null) Modifier else Modifier.clickable(onClick = play),
         ).padding(horizontal = 12.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -206,7 +228,7 @@ private fun BestSummary(best: Recording?, model: RecorderViewModel, play: () -> 
                 )
             }
         }
-        if (best != null) TextButton(onClick = play) { Text(if (model.playback.takeId == best.id && model.playback.playing) "一時停止" else "再生") }
+        if (best != null) PlaybackIcon(model.playback.takeId == best.id && model.playback.playing)
     }
 }
 
@@ -241,14 +263,25 @@ private fun SongMetrics(song: Song, shift: Int) {
 }
 
 @Composable
-private fun TakeRow(take: Recording, range: VocalRange, playing: Boolean, play: () -> Unit, open: () -> Unit) {
+private fun TakeRow(
+    take: Recording,
+    range: VocalRange,
+    playing: Boolean,
+    play: () -> Unit,
+    edit: () -> Unit,
+    share: () -> Unit,
+    delete: () -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
     val highest = range.highestAt(take.keyShift)?.noteLabel()
     val lowest = range.lowestAt(take.keyShift)?.noteLabel()
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = open).padding(horizontal = 20.dp, vertical = 4.dp),
+        Modifier.fillMaxWidth().clickable(onClickLabel = if (playing) "一時停止" else "再生", onClick = play)
+            .padding(start = 20.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        PlaybackIcon(playing)
         Column(Modifier.weight(1f)) {
             Text(
                 "${take.type.label} #${take.takeNumber}" + if (take.isBest) "　ベスト" else "",
@@ -266,43 +299,31 @@ private fun TakeRow(take: Recording, range: VocalRange, playing: Boolean, play: 
             Text("うまさ ${take.skillRating.ratingLabel()}", style = MaterialTheme.typography.labelSmall)
             Text("ピッチ ${take.pitchRating.ratingLabel()}", style = MaterialTheme.typography.labelSmall)
         }
-        TextButton(onClick = play) { Text(if (playing) "一時停止" else "再生") }
-    }
-}
-
-@Composable
-internal fun PlaybackPanel(model: RecorderViewModel) {
-    val state = model.playback
-    val takeId = state.takeId ?: return
-    var drag by remember(takeId) { mutableStateOf<Long?>(null) }
-    val position = drag ?: state.positionMs
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(state.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(state.subtitle, style = MaterialTheme.typography.labelSmall)
-                }
-                TextButton(onClick = model::togglePlayback) { Text(if (state.playing) "一時停止" else "再生") }
-            }
-            if (state.durationMs > 0) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(position.durationLabel(), style = MaterialTheme.typography.labelSmall)
-                    Slider(
-                        value = (position.toFloat() / state.durationMs).coerceIn(0f, 1f),
-                        onValueChange = { drag = (it * state.durationMs).toLong() },
-                        onValueChangeFinished = { drag?.let(model::seek); drag = null },
-                        modifier = Modifier.weight(1f).height(36.dp).semantics { contentDescription = "再生位置" },
-                    )
-                    Text(state.durationMs.durationLabel(), style = MaterialTheme.typography.labelSmall)
-                }
+        Box {
+            IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "テイクのメニュー") }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(
+                    text = { Text("指標を編集") },
+                    leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                    onClick = { menu = false; edit() },
+                )
+                DropdownMenuItem(
+                    text = { Text("共有") },
+                    leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                    onClick = { menu = false; share() },
+                )
+                DropdownMenuItem(
+                    text = { Text("削除") },
+                    leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                    onClick = { menu = false; delete() },
+                )
             }
         }
     }
 }
 
 @Composable
-private fun RecordPanel(model: RecorderViewModel, openEnvironment: () -> Unit, startRecording: () -> Unit) {
+internal fun RecordPanel(model: RecorderViewModel, openEnvironment: () -> Unit, startRecording: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainerLowest, tonalElevation = 2.dp) {
         Column(
             Modifier.fillMaxWidth()
@@ -317,7 +338,7 @@ private fun RecordPanel(model: RecorderViewModel, openEnvironment: () -> Unit, s
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall,
                 )
-                TextButton(onClick = openEnvironment) { Text("変更") }
+                IconButton(onClick = openEnvironment) { Icon(Icons.Default.Settings, contentDescription = "録音環境を変更") }
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 RecordingType.entries.forEach { type ->
@@ -325,18 +346,20 @@ private fun RecordPanel(model: RecorderViewModel, openEnvironment: () -> Unit, s
                 }
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                     IconButton(onClick = { model.changeKey(-1) }, modifier = Modifier.width(35.dp)) {
-                        Text("−", Modifier.semantics { contentDescription = "キーを下げる" })
+                        Icon(painterResource(R.drawable.ic_minus), contentDescription = "キーを下げる")
                     }
                     Text("キー ${model.keyShift.keyLabel()}", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                     IconButton(onClick = { model.changeKey(1) }, modifier = Modifier.width(35.dp)) {
-                        Text("+", Modifier.semantics { contentDescription = "キーを上げる" })
+                        Icon(Icons.Default.Add, contentDescription = "キーを上げる")
                     }
                 }
-                Button(
+                FilledIconButton(
                     onClick = startRecording,
                     enabled = !model.recordingBusy && !model.savingLibrary && model.pendingSave == null,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB72828), contentColor = Color.White),
-                ) { Text(if (model.recordingBusy) "準備中" else "録音") }
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFFB72828), contentColor = Color.White),
+                ) {
+                    Icon(painterResource(R.drawable.ic_record), contentDescription = if (model.recordingBusy) "準備中" else "録音")
+                }
             }
         }
     }
@@ -375,16 +398,16 @@ private fun TakeDetails(take: Recording, model: RecorderViewModel, playFrom: (Lo
                     }
                 }
                 if (model.playback.takeId == take.id) {
-                    TextButton(onClick = {
+                    IconButton(onClick = {
                         positions = positions + model.playback.positionMs.coerceAtMost(take.durationMs)
                         labels = labels + ""
                         memos = memos + ""
-                    }) { Text("再生位置にマーカーを追加") }
+                    }) { Icon(Icons.Default.Add, contentDescription = "再生位置にマーカーを追加") }
                 }
                 positions.forEachIndexed { index, position ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("マーカー ${position.durationLabel()}", Modifier.weight(1f))
-                        TextButton(onClick = { playFrom(position) }) { Text("ここから再生") }
+                        IconButton(onClick = { playFrom(position) }) { Icon(Icons.Default.PlayArrow, contentDescription = "ここから再生") }
                     }
                     OutlinedTextField(
                         value = labels[index],

@@ -13,7 +13,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -32,6 +35,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.core.net.toUri
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -202,17 +207,35 @@ internal fun GainSettings(model: RecorderViewModel) {
     Text("録音ゲイン", style = MaterialTheme.typography.titleMedium)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         GainMode.entries.forEach { mode ->
-            FilterChip(selected = model.gainMode == mode, onClick = { model.setGain(mode, model.manualDb) }, label = { Text(mode.label) })
+            FilterChip(selected = model.gainMode == mode, onClick = { model.selectGainMode(mode) }, label = { Text(mode.label) })
         }
     }
-    if (model.gainMode == GainMode.MANUAL) {
-        Text("固定ゲイン ${model.manualDb.keyLabel()} dB")
-        Slider(
-            value = model.manualDb.toFloat(),
-            onValueChange = { model.setGain(GainMode.MANUAL, it.roundToInt()) },
-            valueRange = -24f..12f, steps = 35,
-        )
-    }
+    RecordingGainControl(model, model.gainMode)
+}
+
+@Composable
+internal fun RecordingGainControl(model: RecorderViewModel, mode: GainMode) {
+    val label = if (mode == GainMode.AUTO) "自動ゲイン補正" else "固定ゲイン"
+    Text("$label ${model.gainDb.keyLabel()} dB", style = MaterialTheme.typography.bodyMedium)
+    Slider(
+        value = model.gainDb.toFloat(),
+        onValueChange = { model.setGainDb(it.roundToInt()) },
+        enabled = !model.recordingBusy,
+        valueRange = recordingGainRange.first.toFloat()..recordingGainRange.last.toFloat(),
+        steps = recordingGainRange.last - recordingGainRange.first - 1,
+        modifier = Modifier.semantics { contentDescription = label },
+    )
+}
+
+@Composable
+internal fun PlaybackVolumeControl(model: RecorderViewModel) {
+    Text("再生音量 ${model.playbackVolume}%", style = MaterialTheme.typography.bodyMedium)
+    Slider(
+        value = model.playbackVolume.toFloat(),
+        onValueChange = { model.changePlaybackVolume(it.roundToInt()) },
+        valueRange = 0f..100f,
+        modifier = Modifier.semantics { contentDescription = "再生音量" },
+    )
 }
 
 @Composable
@@ -235,8 +258,10 @@ internal fun SessionList(model: RecorderViewModel, modifier: Modifier, manage: (
     LazyColumn(modifier.fillMaxSize()) {
         item {
             Column(Modifier.padding(20.dp)) {
-                Text("セッション", style = MaterialTheme.typography.headlineLarge)
-                Button(onClick = manage) { Text("録音環境を選ぶ") }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("セッション", Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge)
+                    IconButton(onClick = manage) { Icon(Icons.Default.Settings, contentDescription = "録音環境を選ぶ") }
+                }
             }
         }
         items(model.sessions, key = { it.id }) { session ->

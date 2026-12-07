@@ -1,7 +1,7 @@
 <resources>
-    <style name="Theme.KaraokeRecorder" parent="android:style/Theme.Material.Light.NoActionBar">
+    <style name="Theme.KaraokeRecorder" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowBackground">#F7F7F5</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowBackground">#141414</item>
     </style>
 </resources>

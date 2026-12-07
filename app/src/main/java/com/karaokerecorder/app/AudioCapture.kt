@@ -38,9 +38,10 @@ internal class AudioCapture(
     val file: File,
     private val type: RecordingType,
     private val gainMode: GainMode,
-    private val manualDb: Int,
+    initialGainDb: Int,
 ) {
     @Volatile var action: CaptureAction? = null
+    @Volatile var gainDb = initialGainDb
     private val meter = MutableStateFlow(AudioLevels())
     val levels = meter.asStateFlow()
 
@@ -86,7 +87,7 @@ internal class AudioCapture(
                 mic.startRecording()
                 check(mic.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "マイクを開始できません" }
                 onStarted()
-                val signal = GainProcessor(channelCount, gainMode, manualDb)
+                val signal = GainProcessor(channelCount, gainMode)
                 val samples = ShortArray(1024 * channelCount)
                 val info = MediaCodec.BufferInfo()
                 while (action == null) {
@@ -97,7 +98,7 @@ internal class AudioCapture(
                         val capacity = minOf(samples.size, input.capacity() / bytesPerFrame * channelCount)
                         val count = mic.read(samples, 0, capacity)
                         check(count > 0 && count % channelCount == 0) { "マイク入力が中断されました（$count）" }
-                        meter.value = signal.process(samples, count)
+                        meter.value = signal.process(samples, count, gainDb)
                         input.clear()
                         input.order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(samples, 0, count)
                         codec.queueInputBuffer(index, 0, count * Short.SIZE_BYTES, ptsUs(), 0)
@@ -171,12 +172,12 @@ internal class AudioCapture(
     }
 }
 
-private class GainProcessor(private val channels: Int, private val mode: GainMode, private val manualDb: Int) {
-    private var gain = if (mode == GainMode.AUTO) 1f else 10f.pow(manualDb / 20f)
+private class GainProcessor(private val channels: Int, private val mode: GainMode) {
+    private var automaticGain = 1f
     private var heldPeak = 0
     private var clippedBlocks = 0
 
-    fun process(samples: ShortArray, count: Int): AudioLevels {
+    fun process(samples: ShortArray, count: Int, gainDb: Int): AudioLevels {
         var inputPeak = 0
         var squareSum = 0.0
         for (index in 0 until count) {
@@ -189,9 +190,10 @@ private class GainProcessor(private val channels: Int, private val mode: GainMod
         val rms = kotlin.math.sqrt(squareSum / count).toFloat() / 32768
         if (mode == GainMode.AUTO && rms > 0.005f) {
             val target = (0.125f / rms).coerceIn(0.25f, 4f)
-            val timeConstant = if (target < gain) 1f else 5f
-            gain += (target - gain) * (1f - exp(-seconds / timeConstant))
+            val timeConstant = if (target < automaticGain) 1f else 5f
+            automaticGain += (target - automaticGain) * (1f - exp(-seconds / timeConstant))
         }
+        val gain = automaticGain * 10f.pow(gainDb / 20f)
         val blockGain = if (mode == GainMode.AUTO && inputPeak > 0) minOf(gain, 31_000f / inputPeak) else gain
         var left = 0
         var right = 0

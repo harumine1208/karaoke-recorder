@@ -15,6 +15,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Search
@@ -25,8 +27,9 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Text
@@ -39,6 +42,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -121,10 +126,14 @@ internal fun SongLibrary(model: RecorderViewModel, modifier: Modifier = Modifier
                 Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (artist != null) TextButton(onClick = back) { Text("アーティスト一覧") }
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (artist != null) {
+                        IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "アーティスト一覧") }
+                    }
                     Text(artist ?: "全曲", Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-                    TextButton(onClick = { addSong = true }, enabled = model.libraryReady) { Text("曲を追加") }
+                    IconButton(onClick = { addSong = true }, enabled = model.libraryReady) {
+                        Icon(Icons.Default.Add, contentDescription = "曲を追加")
+                    }
                 }
                 OutlinedTextField(
                     value = query,
@@ -166,8 +175,14 @@ internal fun SongLibrary(model: RecorderViewModel, modifier: Modifier = Modifier
                             )
                         }
                     }
-                    OutlinedButton(onClick = { showFilters = true }) {
-                        Text(if (older || !ranges.contentEquals(allRatings)) "絞り込み中" else "絞り込み")
+                    val filtered = older || !ranges.contentEquals(allRatings)
+                    IconButton(
+                        onClick = { showFilters = true },
+                        colors = IconButtonDefaults.iconButtonColors(
+                            containerColor = if (filtered) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                        ),
+                    ) {
+                        Icon(painterResource(R.drawable.ic_tune), contentDescription = if (filtered) "絞り込み中" else "絞り込み")
                     }
                 }
             }

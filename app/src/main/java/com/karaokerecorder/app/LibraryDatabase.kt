@@ -131,6 +131,8 @@ internal interface LibraryDao {
     fun recordings(): Flow<List<RecordingRow>>
     @Query("SELECT * FROM recordings WHERE id = :id")
     suspend fun recording(id: String): RecordingRow?
+    @Query("DELETE FROM recordings WHERE id = :id")
+    suspend fun deleteRecording(id: String)
     @Query("SELECT MAX(takeNumber) FROM recordings WHERE songId = :songId AND type = :type")
     suspend fun lastTakeNumber(songId: String, type: RecordingType): Int?
     @Query("SELECT filePath FROM recordings")

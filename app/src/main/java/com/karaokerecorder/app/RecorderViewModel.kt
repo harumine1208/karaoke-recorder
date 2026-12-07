@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
@@ -36,9 +37,10 @@ import java.io.File
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.util.UUID
+import kotlin.math.cos
+import kotlin.math.sin
 
-internal enum class RecorderRotation { PORTRAIT, LANDSCAPE, REVERSE_PORTRAIT, REVERSE_LANDSCAPE }
-internal enum class RecordingConfirmation { DISCARD, RETAKE }
+internal val recordingGainRange = -24..12
 
 internal data class RecordingDraft(
     val song: Song,
@@ -46,7 +48,7 @@ internal data class RecordingDraft(
     val type: RecordingType,
     val keyShift: Int,
     val gain: GainMode,
-    val manualDb: Int,
+    val gainDb: Int,
     val recordedAt: OffsetDateTime = OffsetDateTime.now(),
     val startedAtMs: Long = SystemClock.elapsedRealtime(),
     val markers: List<Marker> = emptyList(),
@@ -104,7 +106,11 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
         private set
     var gainMode by mutableStateOf(if (prefs.getBoolean("auto_gain", true)) GainMode.AUTO else GainMode.MANUAL)
         private set
-    var manualDb by mutableIntStateOf(prefs.getInt("manual_db", 0))
+    private var manualDb by mutableIntStateOf(prefs.getInt("manual_db", 0).coerceIn(recordingGainRange))
+    private var autoOffsetDb by mutableIntStateOf(prefs.getInt("auto_offset_db", 0).coerceIn(recordingGainRange))
+    val gainDb: Int
+        get() = if ((draft?.gain ?: gainMode) == GainMode.AUTO) autoOffsetDb else manualDb
+    var playbackVolume by mutableIntStateOf(prefs.getInt("playback_volume", 100).coerceIn(0, 100))
         private set
     var keyShift by mutableIntStateOf(0)
         private set
@@ -118,11 +124,12 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
         private set
     var ratingRecordingId by mutableStateOf<String?>(null)
         private set
-    var rotation by mutableStateOf(RecorderRotation.PORTRAIT)
+    var landscape by mutableStateOf(prefs.getBoolean("record_landscape", false))
         private set
+    var reverseOrientation by mutableStateOf(false)
+        private set
+    private var orientationDegrees = -1
     var locked by mutableStateOf(false)
-        private set
-    var confirmation by mutableStateOf<RecordingConfirmation?>(null)
         private set
     var message by mutableStateOf<String?>(null)
         private set
@@ -136,6 +143,7 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
     var playback by mutableStateOf(PlaybackState())
         private set
     private var player: MediaController? = null
+    private var deletingTakeId: String? = null
     private val controllerFuture = MediaController.Builder(
         app, SessionToken(app, ComponentName(app, PlaybackService::class.java)),
     ).buildAsync()
@@ -155,6 +163,7 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
             runCatching { controllerFuture.get() }
                 .onSuccess { controller ->
                     player = controller
+                    controller.volume = playbackVolume / 100f
                     controller.addListener(object : Player.Listener {
                         override fun onEvents(player: Player, events: Player.Events) = readPlayback()
                         override fun onPlayerError(error: PlaybackException) {
@@ -211,13 +220,29 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
         prefs.edit { putString("type", type.name) }
     }
 
-    fun setGain(mode: GainMode, db: Int) {
+    fun selectGainMode(mode: GainMode) {
+        if (draft != null || recordingBusy) return
         gainMode = mode
-        manualDb = db
-        prefs.edit {
-            putBoolean("auto_gain", mode == GainMode.AUTO)
-            putInt("manual_db", db)
+        prefs.edit { putBoolean("auto_gain", mode == GainMode.AUTO) }
+    }
+
+    fun setGainDb(value: Int) {
+        if (locked || recordingBusy) return
+        val db = value.coerceIn(recordingGainRange)
+        if ((draft?.gain ?: gainMode) == GainMode.AUTO) {
+            autoOffsetDb = db
+            prefs.edit { putInt("auto_offset_db", db) }
+        } else {
+            manualDb = db
+            prefs.edit { putInt("manual_db", db) }
         }
+        capture?.gainDb = db
+    }
+
+    fun changePlaybackVolume(value: Int) {
+        playbackVolume = value.coerceIn(0, 100)
+        player?.volume = playbackVolume / 100f
+        prefs.edit { putInt("playback_volume", playbackVolume) }
     }
 
     fun selectEnvironment(sessionId: String?) {
@@ -302,10 +327,11 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
     fun start() {
         val song = songs.find { it.id == selectedSongId } ?: return
         if (capture != null || recordingBusy || savingLibrary || pendingSave != null) return
-        player?.stop()
-        player?.clearMediaItems()
+        player?.pause()
+        orientationDegrees = -1
+        reverseOrientation = false
         day = LocalDate.now()
-        runCapture(RecordingDraft(song, environment(currentSessionId), type, keyShift, gainMode, manualDb), startService = true)
+        runCapture(RecordingDraft(song, environment(currentSessionId), type, keyShift, gainMode, gainDb), startService = true)
     }
 
     private fun runCapture(options: RecordingDraft, startService: Boolean) {
@@ -318,7 +344,7 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
                 if (startService) ContextCompat.startForegroundService(app, captureIntent)
                 withTimeout(4_000) { CaptureService.ready.first { it } }
                 staged = withContext(Dispatchers.IO) { files.stagingFile() }
-                val engine = AudioCapture(staged, options.type, options.gain, options.manualDb)
+                val engine = AudioCapture(staged, options.type, options.gain, options.gainDb)
                 capture = engine
                 val audio = engine.record {
                     withContext(Dispatchers.Main) {
@@ -341,13 +367,15 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
                 report("録音できませんでした${error.message?.let { "（$it）" }.orEmpty()}", error)
             } finally {
                 if (!keepStaged) withContext(NonCancellable + Dispatchers.IO) { staged?.delete() }
-                if (!retake) app.stopService(captureIntent)
                 capture = null
-                draft = null
-                locked = false
-                recordingBusy = false
+                if (!retake) {
+                    app.stopService(captureIntent)
+                    draft = null
+                    locked = false
+                    recordingBusy = false
+                }
             }
-            if (retake) runCapture(options, startService = false)
+            if (retake) runCapture(options.copy(gainDb = gainDb), startService = false)
         }
     }
 
@@ -406,39 +434,42 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
         }
     }
 
-    fun stop() {
-        if (!locked && confirmation == null) endCapture(CaptureAction.SAVE)
-    }
-
-    fun ask(action: RecordingConfirmation) {
-        if (draft != null && !locked && !recordingBusy) confirmation = action
-    }
-
-    fun dismissConfirmation() { confirmation = null }
-
-    fun confirm() {
-        val action = confirmation ?: return
-        confirmation = null
-        endCapture(if (action == RecordingConfirmation.DISCARD) CaptureAction.DISCARD else CaptureAction.RETAKE)
-    }
+    fun stop() = endCapture(CaptureAction.SAVE)
+    fun discard() = endCapture(CaptureAction.DISCARD)
+    fun retake() = endCapture(CaptureAction.RETAKE)
 
     private fun endCapture(action: CaptureAction) {
         val active = capture ?: return
-        if (recordingBusy) return
+        if (locked || recordingBusy || draft == null) return
         recordingBusy = true
         active.action = action
     }
 
     fun addMarker() {
         val active = draft ?: return
-        if (!locked && !recordingBusy && confirmation == null) {
+        if (!locked && !recordingBusy) {
             draft = active.copy(markers = active.markers + Marker(active.elapsedMs()))
         }
     }
 
     fun rotate() {
         if (draft != null && !locked && !recordingBusy) {
-            rotation = RecorderRotation.entries[(rotation.ordinal + 1) % RecorderRotation.entries.size]
+            landscape = !landscape
+            prefs.edit { putBoolean("record_landscape", landscape) }
+            reverseOrientation = false
+            updateOrientation(orientationDegrees)
+        }
+    }
+
+    fun updateOrientation(degrees: Int) {
+        if (degrees < 0) return
+        orientationDegrees = degrees
+        val radians = Math.toRadians(degrees.toDouble())
+        // The natural bottom in portrait and the right edge in landscape are preferred near level.
+        val preferredDown = if (landscape) sin(radians) else cos(radians)
+        when {
+            preferredDown < -0.4 -> reverseOrientation = true
+            preferredDown > 0.25 -> reverseOrientation = false
         }
     }
 
@@ -446,6 +477,70 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
     fun unlock() { locked = false }
     fun openRating(recordingId: String) { ratingRecordingId = recordingId }
     fun dismissRating() { ratingRecordingId = null }
+
+    fun shareTake(take: Recording) {
+        if (take.id == deletingTakeId) return
+        try {
+            val file = checkNotNull(take.filePath?.let(files::resolve))
+            check(file.isFile)
+            val uri = FileProvider.getUriForFile(app, "${app.packageName}.takes", file)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "audio/mp4"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            app.startActivity(Intent.createChooser(send, "録音を共有").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (error: Exception) {
+            report("録音を共有できませんでした", error)
+        }
+    }
+
+    fun deleteTake(id: String) {
+        changeLibrary("録音を削除できませんでした") {
+            deletingTakeId = id
+            try {
+                player?.let { controller ->
+                    if (controller.currentMediaItem?.mediaId == id) {
+                        dismissPlayback()
+                    } else {
+                        val index = (0 until controller.mediaItemCount).firstOrNull { controller.getMediaItemAt(it).mediaId == id }
+                        if (index != null) controller.removeMediaItem(index)
+                    }
+                }
+                val updatedSong = withContext(NonCancellable + Dispatchers.IO) {
+                    val row = dao.recording(id) ?: return@withContext null
+                    val song = checkNotNull(dao.song(row.songId)).model()
+                    val updated = if (song.bestRecordingId == id) {
+                        song.copy(bestRecordingId = null, bestTakeHistory = song.bestTakeHistory +
+                            BestTakeChange(OffsetDateTime.now(), id, null))
+                    } else null
+                    files.delete(row.filePath) {
+                        var catalogUpdated = false
+                        try {
+                            database.withTransaction {
+                                dao.deleteRecording(id)
+                                if (updated != null) {
+                                    dao.save(SongRow(updated))
+                                    catalog.write(updated)
+                                    catalogUpdated = true
+                                }
+                            }
+                        } catch (error: Exception) {
+                            if (catalogUpdated) runCatching { catalog.write(song) }.onFailure(error::addSuppressed)
+                            throw error
+                        }
+                    }
+                    updated
+                }
+                if (ratingRecordingId == id) dismissRating()
+                if (updatedSong != null) {
+                    synchronizeTags(updatedSong, recordings.filter { it.songId == updatedSong.id && it.id != id }.map { it.copy(isBest = false) })
+                }
+            } finally {
+                deletingTakeId = null
+            }
+        }
+    }
 
     fun updateTake(
         recordingId: String,
@@ -511,7 +606,7 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
     }
 
     fun play(song: Song, take: Recording, queue: List<Recording>, seekMs: Long? = null) {
-        if (recordingBusy || capture != null) return
+        if (recordingBusy || capture != null || take.id == deletingTakeId) return
         val controller = player ?: return showMessage("プレイヤーに接続できません")
         if (controller.currentMediaItem?.mediaId == take.id && controller.playbackState != Player.STATE_IDLE) {
             if (seekMs != null) {
@@ -524,7 +619,7 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
         }
         val context = if (queue.any { it.id == take.id }) queue else listOf(take)
         val items = context.mapNotNull { candidate ->
-            candidate.filePath?.let { path ->
+            candidate.filePath?.takeIf { candidate.id != deletingTakeId }?.let { path ->
                 MediaItem.Builder().setMediaId(candidate.id).setUri(files.resolve(path).toUri())
                     .setMediaMetadata(
                         MediaMetadata.Builder().setTitle(song.title)
@@ -549,17 +644,38 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
         }
     }
 
-    fun seek(positionMs: Long) {
-        player?.seekTo(positionMs)
+    fun seek(takeId: String, positionMs: Long) {
+        val controller = player ?: return
+        if (controller.currentMediaItem?.mediaId != takeId || controller.duration <= 0) return
+        controller.seekTo(positionMs.coerceIn(0, controller.duration))
+        readPlayback()
+    }
+
+    fun beginScrub(takeId: String): Boolean {
+        val controller = player ?: return false
+        if (controller.currentMediaItem?.mediaId != takeId || !playback.playing) return false
+        controller.pause()
+        return true
+    }
+
+    fun resumeAfterScrub(takeId: String) {
+        val controller = player ?: return
+        if (!recordingBusy && capture == null && controller.currentMediaItem?.mediaId == takeId) controller.play()
+    }
+
+    fun dismissPlayback() {
+        player?.stop()
+        player?.clearMediaItems()
         readPlayback()
     }
 
     private fun readPlayback() {
         val controller = player ?: return
+        if ((recordingBusy || capture != null) && controller.playWhenReady) controller.pause()
         val item = controller.currentMediaItem
         playback = PlaybackState(
             item?.mediaId, item?.mediaMetadata?.title.toString(), item?.mediaMetadata?.subtitle.toString(),
-            controller.playWhenReady && controller.playbackState != Player.STATE_ENDED,
+            controller.playWhenReady && controller.playbackState in Player.STATE_BUFFERING..Player.STATE_READY,
             controller.currentPosition.coerceAtLeast(0), controller.duration.coerceAtLeast(0),
         )
     }
