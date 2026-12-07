@@ -1,11 +1,38 @@
 package com.karaokerecorder.app
 
+import android.app.Application
+import android.content.ComponentName
+import android.content.Intent
 import android.os.SystemClock
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.ViewModel
+import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import androidx.room.withTransaction
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import java.io.File
+import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.util.UUID
 
@@ -13,10 +40,12 @@ internal enum class RecorderRotation { PORTRAIT, LANDSCAPE, REVERSE_PORTRAIT, RE
 internal enum class RecordingConfirmation { DISCARD, RETAKE }
 
 internal data class RecordingDraft(
-    val songId: String,
-    val sessionId: String?,
+    val song: Song,
+    val environment: TakeEnvironment?,
     val type: RecordingType,
     val keyShift: Int,
+    val gain: GainMode,
+    val manualDb: Int,
     val recordedAt: OffsetDateTime = OffsetDateTime.now(),
     val startedAtMs: Long = SystemClock.elapsedRealtime(),
     val markers: List<Marker> = emptyList(),
@@ -24,23 +53,67 @@ internal data class RecordingDraft(
     fun elapsedMs() = SystemClock.elapsedRealtime() - startedAtMs
 }
 
-internal class RecorderViewModel : ViewModel() {
-    var songs by mutableStateOf(DemoLibrary.songs)
+internal data class PlaybackState(
+    val takeId: String? = null,
+    val title: String = "",
+    val subtitle: String = "",
+    val playing: Boolean = false,
+    val positionMs: Long = 0,
+    val durationMs: Long = 0,
+)
+
+internal data class TakeEnvironment(
+    val session: Session,
+    val store: Store?,
+    val machine: Machine?,
+    val mic: Mic?,
+) {
+    fun label() = listOfNotNull(store?.name, machine?.name, mic?.name ?: DEFAULT_MIC,
+        session.environmentRating?.let { "環境 ${it.value}/5" }).joinToString(" / ")
+}
+
+internal const val DEFAULT_MIC = "店のマイク（型番不明）"
+
+internal class RecorderViewModel(private val app: Application) : AndroidViewModel(app) {
+    private val database = LibraryDatabase.open(app)
+    private val dao = database.library()
+    private val files = TakeFiles(app)
+    private val catalog = LibraryCatalog(files)
+    private val prefs = app.getSharedPreferences("recorder", 0)
+    private val previousKeys = mutableMapOf<String, Int>()
+    private val captureIntent = Intent(app, CaptureService::class.java)
+    private var selectedSessionId by mutableStateOf(prefs.getString("session", null))
+    var day by mutableStateOf(LocalDate.now())
         private set
-    var recordings by mutableStateOf(DemoLibrary.recordings)
+    var songs by mutableStateOf(emptyList<Song>())
         private set
-    var sessions by mutableStateOf(DemoLibrary.sessions)
+    var recordings by mutableStateOf(emptyList<Recording>())
         private set
-    var currentSessionId by mutableStateOf<String?>(null)
+    var sessions by mutableStateOf(emptyList<Session>())
         private set
-    var useDemoEnvironment by mutableStateOf(true)
+    var stores by mutableStateOf(emptyList<Store>())
+        private set
+    var machines by mutableStateOf(emptyList<Machine>())
+        private set
+    var mics by mutableStateOf(emptyList<Mic>())
         private set
     var selectedSongId by mutableStateOf<String?>(null)
         private set
-    var type by mutableStateOf(RecordingType.PRACTICE)
+    var type by mutableStateOf(RecordingType.entries.firstOrNull { it.name == prefs.getString("type", null) } ?: RecordingType.PRACTICE)
+        private set
+    var gainMode by mutableStateOf(if (prefs.getBoolean("auto_gain", true)) GainMode.AUTO else GainMode.MANUAL)
+        private set
+    var manualDb by mutableIntStateOf(prefs.getInt("manual_db", 0))
+        private set
     var keyShift by mutableIntStateOf(0)
         private set
     var draft by mutableStateOf<RecordingDraft?>(null)
+        private set
+    var capture by mutableStateOf<AudioCapture?>(null)
+        private set
+    var recordingBusy by mutableStateOf(false)
+        private set
+    var savingLibrary by mutableStateOf(false)
         private set
     var ratingRecordingId by mutableStateOf<String?>(null)
         private set
@@ -50,169 +123,459 @@ internal class RecorderViewModel : ViewModel() {
         private set
     var confirmation by mutableStateOf<RecordingConfirmation?>(null)
         private set
+    var message by mutableStateOf<String?>(null)
+        private set
+    var libraryReady by mutableStateOf(false)
+        private set
+    var pendingSave by mutableStateOf<PendingTake?>(null)
+        private set
+    val currentSessionId: String?
+        get() = sessions.find { it.id == selectedSessionId && it.startedAt.toLocalDate() == day }?.id
 
-    private val previousKeys = mutableMapOf<String, Int>()
+    var playback by mutableStateOf(PlaybackState())
+        private set
+    private var player: MediaController? = null
+    private val controllerFuture = MediaController.Builder(
+        app, SessionToken(app, ComponentName(app, PlaybackService::class.java)),
+    ).buildAsync()
+
+    init {
+        observe { combine(dao.songs(), dao.recordings()) { songs, takes -> songs to takes }.collect { (rows, takes) ->
+            songs = rows.map(SongRow::model)
+            val bestBySong = rows.associate { it.id to it.bestRecordingId }
+            recordings = takes.map { it.model(bestBySong[it.songId]) }
+            libraryReady = true
+        } }
+        observe { dao.sessions().collect { sessions = it.map(SessionRow::model).sortedByDescending { s -> s.startedAt.toInstant() } } }
+        observe { dao.stores().collect { stores = it } }
+        observe { dao.machines().collect { machines = it } }
+        observe { dao.mics().collect { mics = it.map(MicRow::model) } }
+        controllerFuture.addListener({
+            runCatching { controllerFuture.get() }
+                .onSuccess { controller ->
+                    player = controller
+                    controller.addListener(object : Player.Listener {
+                        override fun onEvents(player: Player, events: Player.Events) = readPlayback()
+                        override fun onPlayerError(error: PlaybackException) {
+                            showMessage("音声を再生できませんでした")
+                            Log.w("Recorder", "Playback failed", error)
+                        }
+                    })
+                    readPlayback()
+                }
+                .onFailure { Log.w("Recorder", "Cannot connect to playback", it) }
+        }, ContextCompat.getMainExecutor(app))
+        viewModelScope.launch {
+            while (isActive) {
+                if (player?.isPlaying == true) readPlayback()
+                day = LocalDate.now()
+                delay(250)
+            }
+        }
+    }
+
+    private fun observe(block: suspend () -> Unit) = viewModelScope.launch {
+        try {
+            block()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            report("データを読み込めませんでした", error)
+        }
+    }
 
     fun openSong(song: Song) {
         selectedSongId = song.id
-        keyShift = previousKeys[song.id] ?: song.usualKeyShift ?: 0
+        keyShift = previousKeys[song.id] ?: lastKey(song) ?: song.usualKeyShift ?: 0
     }
 
+    private fun lastKey(song: Song) = recordings.filter { it.songId == song.id }
+        .maxByOrNull { it.recordedAt.toInstant() }?.keyShift
+
     fun closeSong() {
-        selectedSongId = null
+        if (!recordingBusy && pendingSave == null) {
+            selectedSongId = null
+            ratingRecordingId = null
+        }
     }
 
     fun changeKey(semitones: Int) {
         val songId = selectedSongId ?: return
-        keyShift += semitones
+        keyShift = (keyShift + semitones).coerceIn(-24, 24)
         previousKeys[songId] = keyShift
     }
 
-    fun selectEnvironment(demo: Boolean) {
-        if (useDemoEnvironment != demo) {
-            useDemoEnvironment = demo
-            currentSessionId = null
+    fun selectType(type: RecordingType) {
+        this.type = type
+        prefs.edit().putString("type", type.name).apply()
+    }
+
+    fun setGain(mode: GainMode, db: Int) {
+        gainMode = mode
+        manualDb = db
+        prefs.edit().putBoolean("auto_gain", mode == GainMode.AUTO).putInt("manual_db", db).apply()
+    }
+
+    fun selectEnvironment(sessionId: String?) {
+        selectedSessionId = sessionId
+        prefs.edit().putString("session", sessionId).apply()
+    }
+
+    fun resumeEnvironment(session: Session, onSaved: () -> Unit) {
+        if (session.startedAt.toLocalDate() == LocalDate.now()) {
+            selectEnvironment(session.id)
+            onSaved()
+        } else {
+            val environment = environment(session.id) ?: return
+            createSession(environment.store?.name.orEmpty(), environment.machine?.name.orEmpty(),
+                environment.mic?.name.orEmpty(), session.environmentRating, onSaved)
+        }
+    }
+
+    fun createSession(store: String, machine: String, mic: String, rating: Rating?, onSaved: () -> Unit) {
+        changeLibrary("セッションを保存できませんでした") {
+            val session = database.withTransaction {
+                val storeId = store.trim().takeIf(String::isNotEmpty)?.let { name ->
+                    dao.storeId(name) ?: newId().also { dao.insert(Store(it, name)) }
+                }
+                val machineId = machine.trim().takeIf(String::isNotEmpty)?.let { name ->
+                    dao.machineId(name) ?: newId().also { dao.insert(Machine(it, name)) }
+                }
+                val micId = mic.trim().takeIf(String::isNotEmpty)?.let { name ->
+                    dao.micId(name) ?: newId().also { dao.insert(MicRow(it, name)) }
+                }
+                val row = SessionRow(newId(), OffsetDateTime.now(), storeId, machineId, micId, rating)
+                withContext(Dispatchers.IO) {
+                    catalog.write(TakeEnvironment(row.model(), storeId?.let { Store(it, store.trim()) },
+                        machineId?.let { Machine(it, machine.trim()) }, micId?.let { Mic(it, mic.trim()) }))
+                }
+                dao.insert(row)
+                row
+            }
+            selectEnvironment(session.id)
+            onSaved()
+        }
+    }
+
+    fun environment(sessionId: String?): TakeEnvironment? {
+        val session = sessions.find { it.id == sessionId } ?: return null
+        return TakeEnvironment(
+            session,
+            stores.find { it.id == session.storeId },
+            machines.find { it.id == session.machineId },
+            mics.find { it.id == session.micId },
+        )
+    }
+
+    fun environmentLabel(sessionId: String? = currentSessionId) = environment(sessionId)?.label() ?: "環境未設定"
+
+    fun saveSong(draft: Song, onSaved: () -> Unit) {
+        changeLibrary("曲を保存できませんでした") {
+            val saved = database.withTransaction {
+                val existing = dao.song(draft.id)?.model()
+                val old = existing ?: Song(draft.id, draft.artist, draft.title)
+                val now = OffsetDateTime.now()
+                val updated = draft.copy(
+                    bestRecordingId = old.bestRecordingId,
+                    bestTakeHistory = old.bestTakeHistory,
+                    completenessHistory = if (draft.completeness == old.completeness) old.completenessHistory
+                        else old.completenessHistory + RatingChange(now, draft.completeness),
+                    difficultyHistory = if (draft.difficulty == old.difficulty) old.difficultyHistory
+                        else old.difficultyHistory + RatingChange(now, draft.difficulty),
+                )
+                withContext(Dispatchers.IO) { catalog.write(updated) }
+                dao.save(SongRow(updated))
+                updated
+            }
+            if (selectedSongId != saved.id || (lastKey(saved) == null && saved.id !in previousKeys)) openSong(saved)
+            onSaved()
+            if (recordings.any { it.songId == saved.id }) {
+                synchronizeTags(saved, recordings.filter { it.songId == saved.id })
+            }
         }
     }
 
     fun start() {
-        val songId = selectedSongId ?: return
-        if (draft != null) return
-        val now = OffsetDateTime.now()
-        val existingSession = sessions.find { it.id == currentSessionId }
-        val session = if (useDemoEnvironment) {
-            existingSession ?: Session(
-                id = UUID.randomUUID().toString(),
-                startedAt = now,
-                storeId = DemoLibrary.store.id,
-                machineId = DemoLibrary.machine.id,
-                micId = DemoLibrary.mic.id,
-                room = "203",
-            ).also {
-                sessions = sessions + it
-                currentSessionId = it.id
+        val song = songs.find { it.id == selectedSongId } ?: return
+        if (capture != null || recordingBusy || savingLibrary || pendingSave != null) return
+        player?.stop()
+        player?.clearMediaItems()
+        day = LocalDate.now()
+        runCapture(RecordingDraft(song, environment(currentSessionId), type, keyShift, gainMode, manualDb), startService = true)
+    }
+
+    private fun runCapture(options: RecordingDraft, startService: Boolean) {
+        recordingBusy = true
+        viewModelScope.launch {
+            var staged: File? = null
+            var keepStaged = false
+            var retake = false
+            try {
+                if (startService) ContextCompat.startForegroundService(app, captureIntent)
+                withTimeout(4_000) { CaptureService.ready.first { it } }
+                staged = withContext(Dispatchers.IO) { files.stagingFile() }
+                val engine = AudioCapture(staged, options.type, options.gain, options.manualDb)
+                capture = engine
+                val audio = engine.record {
+                    withContext(Dispatchers.Main) {
+                        draft = options.copy(recordedAt = OffsetDateTime.now(), startedAtMs = SystemClock.elapsedRealtime())
+                        recordingBusy = false
+                    }
+                }
+                retake = engine.action == CaptureAction.RETAKE
+                if (audio != null) {
+                    val complete = PendingTake(checkNotNull(draft), staged, audio, newId())
+                    pendingSave = complete
+                    keepStaged = true
+                    finishSaving(complete)
+                }
+            } catch (error: TimeoutCancellationException) {
+                report("録音サービスを開始できませんでした", error)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                report("録音できませんでした${error.message?.let { "（$it）" }.orEmpty()}", error)
+            } finally {
+                if (!keepStaged) withContext(NonCancellable + Dispatchers.IO) { staged?.delete() }
+                if (!retake) app.stopService(captureIntent)
+                capture = null
+                draft = null
+                locked = false
+                recordingBusy = false
             }
-        } else {
-            null
+            if (retake) runCapture(options, startService = false)
         }
-        draft = RecordingDraft(songId, session?.id, type, keyShift, recordedAt = now)
+    }
+
+    data class PendingTake(val draft: RecordingDraft, val file: File, val audio: CapturedAudio, val id: String)
+
+    private suspend fun finishSaving(pending: PendingTake) {
+        try {
+            val (take, tagsWritten) = withContext(Dispatchers.IO) {
+                val draft = pending.draft
+                var tagsWritten = false
+                val take = database.withTransaction {
+                    val number = (dao.lastTakeNumber(draft.song.id, draft.type) ?: 0) + 1
+                    val path = files.pathFor(draft.song, pending.id)
+                    val take = Recording(
+                        pending.id, draft.song.id, draft.environment?.session?.id, draft.type, draft.recordedAt,
+                        pending.audio.durationMs, path, markers = draft.markers.filter { it.positionMs <= pending.audio.durationMs },
+                        keyShift = draft.keyShift, takeNumber = number, audio = pending.audio.settings,
+                    )
+                    tagsWritten = M4aTags.rewrite(pending.file, draft.song, take, draft.environment)
+                    dao.insert(RecordingRow(take))
+                    files.publish(pending.file, path)
+                    take
+                }
+                take to tagsWritten
+            }
+            pendingSave = null
+            previousKeys[take.songId] = take.keyShift
+            if (!tagsWritten) showMessage("録音を保存しました。ファイルのタグは書き込めませんでした")
+            if (take.type == RecordingType.REC) openRating(take.id)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            report("録音の保存に失敗しました。もう一度保存できます", error)
+        }
+    }
+
+    fun retrySave() {
+        val pending = pendingSave ?: return
+        if (recordingBusy) return
+        recordingBusy = true
+        viewModelScope.launch {
+            try {
+                finishSaving(pending)
+            } finally {
+                recordingBusy = false
+            }
+        }
+    }
+
+    fun discardPending() {
+        val pending = pendingSave ?: return
+        if (recordingBusy) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { pending.file.delete() }
+            pendingSave = null
+        }
     }
 
     fun stop() {
-        val active = draft ?: return
-        if (locked || confirmation != null) return
-        val previousTake = recordings
-            .filter { it.songId == active.songId && it.type == active.type }
-            .maxOfOrNull { it.takeNumber } ?: 0
-        val recording = Recording(
-            id = UUID.randomUUID().toString(),
-            songId = active.songId,
-            sessionId = active.sessionId,
-            type = active.type,
-            recordedAt = active.recordedAt,
-            durationMs = active.elapsedMs(),
-            markers = active.markers,
-            keyShift = active.keyShift,
-            takeNumber = previousTake + 1,
-        )
-        recordings = listOf(recording) + recordings
-        draft = null
-        if (recording.type == RecordingType.REC) openRating(recording.id)
+        if (!locked && confirmation == null) endCapture(CaptureAction.SAVE)
     }
 
     fun ask(action: RecordingConfirmation) {
-        if (draft != null && !locked) confirmation = action
+        if (draft != null && !locked && !recordingBusy) confirmation = action
     }
 
-    fun dismissConfirmation() {
-        confirmation = null
-    }
+    fun dismissConfirmation() { confirmation = null }
 
     fun confirm() {
-        val active = draft ?: return
-        draft = when (confirmation) {
-            RecordingConfirmation.DISCARD -> null
-            RecordingConfirmation.RETAKE -> active.copy(
-                recordedAt = OffsetDateTime.now(),
-                startedAtMs = SystemClock.elapsedRealtime(),
-                markers = emptyList(),
-            )
-            null -> return
-        }
+        val action = confirmation ?: return
         confirmation = null
+        endCapture(if (action == RecordingConfirmation.DISCARD) CaptureAction.DISCARD else CaptureAction.RETAKE)
+    }
+
+    private fun endCapture(action: CaptureAction) {
+        val active = capture ?: return
+        if (recordingBusy) return
+        recordingBusy = true
+        active.action = action
     }
 
     fun addMarker() {
         val active = draft ?: return
-        if (locked || confirmation != null) return
-        draft = active.copy(markers = active.markers + Marker(active.elapsedMs()))
+        if (!locked && !recordingBusy && confirmation == null) {
+            draft = active.copy(markers = active.markers + Marker(active.elapsedMs()))
+        }
     }
 
     fun rotate() {
-        if (draft != null && !locked) {
+        if (draft != null && !locked && !recordingBusy) {
             rotation = RecorderRotation.entries[(rotation.ordinal + 1) % RecorderRotation.entries.size]
         }
     }
 
-    fun lock() {
-        if (draft != null) locked = true
-    }
+    fun lock() { if (draft != null && !recordingBusy) locked = true }
+    fun unlock() { locked = false }
+    fun openRating(recordingId: String) { ratingRecordingId = recordingId }
+    fun dismissRating() { ratingRecordingId = null }
 
-    fun unlock() {
-        locked = false
-    }
-
-    fun openRating(recordingId: String) {
-        ratingRecordingId = recordingId
-    }
-
-    fun dismissRating() {
-        ratingRecordingId = null
-    }
-
-    fun updateTake(recordingId: String, skill: Rating?, pitch: Rating?, markers: List<Marker>, purposes: Set<PracticePurpose>) {
-        recordings = recordings.map {
-            if (it.id == recordingId) it.copy(skillRating = skill, pitchRating = pitch, markers = markers, purposeTags = purposes) else it
-        }
-        dismissRating()
-    }
-
-    fun setBest(recordingId: String) {
-        val recording = recordings.find { it.id == recordingId && it.type == RecordingType.REC } ?: return
-        val song = songs.first { it.id == recording.songId }
-        if (song.bestRecordingId == recordingId) return
-        recordings = recordings.map {
-            if (it.songId == song.id) it.copy(isBest = it.id == recordingId) else it
-        }
-        songs = songs.map {
-            if (it.id == song.id) it.copy(
-                bestRecordingId = recordingId,
-                bestTakeHistory = it.bestTakeHistory + BestTakeChange(OffsetDateTime.now(), it.bestRecordingId, recordingId),
-            ) else it
+    fun updateTake(
+        recordingId: String,
+        skill: Rating?,
+        pitch: Rating?,
+        markers: List<Marker>,
+        purposes: Set<PracticePurpose>,
+        best: Boolean,
+    ) {
+        changeLibrary("テイクの評価を保存できませんでした") {
+            val (song, changed) = database.withTransaction {
+                val row = checkNotNull(dao.recording(recordingId))
+                val old = checkNotNull(dao.song(row.songId)).model()
+                val updated = row.copy(skillRating = skill, pitchRating = pitch, markers = markers, purposeTags = purposes)
+                dao.update(updated)
+                val promote = best && row.type == RecordingType.REC && old.bestRecordingId != row.id
+                val song = if (promote) {
+                    old.copy(bestRecordingId = row.id, bestTakeHistory = old.bestTakeHistory +
+                        BestTakeChange(OffsetDateTime.now(), old.bestRecordingId, row.id)).also {
+                        withContext(Dispatchers.IO) { catalog.write(it) }
+                        dao.save(SongRow(it))
+                    }
+                } else old
+                val previous = if (promote) old.bestRecordingId?.let { dao.recording(it) } else null
+                song to listOfNotNull(updated, previous).map { it.model(song.bestRecordingId) }
+            }
+            dismissRating()
+            synchronizeTags(song, changed)
         }
     }
 
-    fun setCompleteness(songId: String, rating: Rating?) {
-        songs = songs.map {
-            if (it.id == songId && it.completeness != rating) it.copy(
-                completeness = rating,
-                completenessHistory = it.completenessHistory + RatingChange(OffsetDateTime.now(), rating),
-            ) else it
+    private suspend fun synchronizeTags(song: Song, takes: List<Recording>) {
+        val environments = takes.associate { it.id to environment(it.sessionId) }
+        val allWritten = withContext(Dispatchers.IO) {
+            takes.map { take ->
+                take.filePath?.let { M4aTags.rewrite(files.resolve(it), song, take, environments[take.id]) } == true
+            }.all { it }
+        }
+        if (!allWritten) showMessage("アプリ内に保存しました。一部の音声タグは更新できませんでした")
+    }
+
+    fun restoreLibrary() {
+        changeLibrary("録音フォルダを読み込めませんでした") {
+            val result = withContext(Dispatchers.IO) { TakeImporter(files, database).restore() }
+            showMessage("索引に ${result.imported} 件追加しました" + if (result.unreadable > 0) "。読み取れないファイル ${result.unreadable} 件" else "")
         }
     }
 
-    fun environmentLabel(sessionId: String? = null, preview: Boolean = false): String {
-        val session = sessions.find { it.id == sessionId }
-        return when {
-            session?.storeId == DemoLibrary.store.id || (preview && useDemoEnvironment) ->
-                "${DemoLibrary.store.name} / ${DemoLibrary.machine.name}"
-            else -> "環境未設定"
+    private fun changeLibrary(errorMessage: String, operation: suspend () -> Unit) {
+        if (savingLibrary || recordingBusy || capture != null) return
+        savingLibrary = true
+        viewModelScope.launch {
+            try {
+                operation()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                report(errorMessage, error)
+            } finally {
+                savingLibrary = false
+            }
         }
     }
 
-    fun micLabel(sessionId: String?) = if (sessions.any { it.id == sessionId && it.micId == DemoLibrary.mic.id }) {
-        DemoLibrary.mic.name
-    } else {
-        "店のマイク（型番不明）"
+    fun play(song: Song, take: Recording, queue: List<Recording>, seekMs: Long? = null) {
+        if (recordingBusy || capture != null) return
+        val controller = player ?: return showMessage("プレイヤーに接続できません")
+        if (controller.currentMediaItem?.mediaId == take.id && controller.playbackState != Player.STATE_IDLE) {
+            if (seekMs != null) {
+                controller.seekTo(seekMs)
+                controller.play()
+            } else {
+                togglePlayback()
+            }
+            return
+        }
+        val context = if (queue.any { it.id == take.id }) queue else listOf(take)
+        val items = context.mapNotNull { candidate ->
+            candidate.filePath?.let { path ->
+                MediaItem.Builder().setMediaId(candidate.id).setUri(files.resolve(path).toUri())
+                    .setMediaMetadata(
+                        MediaMetadata.Builder().setTitle(song.title)
+                            .setArtist(song.artist).setSubtitle(takeSubtitle(candidate)).build(),
+                    ).build()
+            }
+        }
+        val index = items.indexOfFirst { it.mediaId == take.id }
+        if (index < 0) return showMessage("録音ファイルが見つかりません")
+        controller.setMediaItems(items, index, seekMs ?: 0)
+        controller.prepare()
+        controller.play()
+    }
+
+    fun togglePlayback() {
+        val controller = player ?: return
+        if (controller.playWhenReady && controller.playbackState != Player.STATE_ENDED) controller.pause()
+        else {
+            if (controller.playbackState == Player.STATE_ENDED) controller.seekToDefaultPosition()
+            if (controller.playbackState == Player.STATE_IDLE) controller.prepare()
+            controller.play()
+        }
+    }
+
+    fun seek(positionMs: Long) {
+        player?.seekTo(positionMs)
+        readPlayback()
+    }
+
+    private fun readPlayback() {
+        val controller = player ?: return
+        val item = controller.currentMediaItem
+        playback = PlaybackState(
+            item?.mediaId, item?.mediaMetadata?.title.toString(), item?.mediaMetadata?.subtitle.toString(),
+            controller.playWhenReady && controller.playbackState != Player.STATE_ENDED,
+            controller.currentPosition.coerceAtLeast(0), controller.duration.coerceAtLeast(0),
+        )
+    }
+
+    fun showMessage(value: String) { message = value }
+    fun clearMessage() { message = null }
+
+    private fun report(message: String, error: Exception) {
+        Log.w("Recorder", message, error)
+        showMessage(message)
+    }
+
+    override fun onCleared() {
+        app.stopService(captureIntent)
+        MediaController.releaseFuture(controllerFuture)
+        super.onCleared()
     }
 }
+
+internal fun takeSubtitle(take: Recording) =
+    "${take.type.label} #${take.takeNumber}  ${take.recordedAt.takeDateLabel()}" + if (take.isBest) "  ベスト" else ""
+
+internal fun newId() = UUID.randomUUID().toString()

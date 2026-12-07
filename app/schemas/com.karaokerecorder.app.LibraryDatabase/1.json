@@ -1,0 +1,541 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 1,
+    "identityHash": "207eef51102fdb8a3528b9f936194c90",
+    "entities": [
+      {
+        "tableName": "songs",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `artist` TEXT NOT NULL, `title` TEXT NOT NULL, `completeness` INTEGER, `generalAppeal` INTEGER, `usualKeyShift` INTEGER, `bestRecordingId` TEXT, `bestTakeHistory` TEXT NOT NULL, `completenessHistory` TEXT NOT NULL, `difficultyHistory` TEXT NOT NULL, `artworkFile` TEXT, `difficulty_overall` INTEGER, `difficulty_low` INTEGER, `difficulty_high` INTEGER, `difficulty_rhythm` INTEGER, `difficulty_pace` INTEGER, `difficulty_pitch` INTEGER, `difficulty_tension` INTEGER, `range_highest` INTEGER, `range_lowest` INTEGER, `range_sourceNote` TEXT NOT NULL, `spotify_trackId` TEXT, `spotify_url` TEXT, `spotify_album` TEXT, `spotify_artworkUrl` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "artist",
+            "columnName": "artist",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "completeness",
+            "columnName": "completeness",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "generalAppeal",
+            "columnName": "generalAppeal",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "usualKeyShift",
+            "columnName": "usualKeyShift",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "bestRecordingId",
+            "columnName": "bestRecordingId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "bestTakeHistory",
+            "columnName": "bestTakeHistory",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "completenessHistory",
+            "columnName": "completenessHistory",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "difficultyHistory",
+            "columnName": "difficultyHistory",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "artworkFile",
+            "columnName": "artworkFile",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "difficulty.overall",
+            "columnName": "difficulty_overall",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "difficulty.low",
+            "columnName": "difficulty_low",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "difficulty.high",
+            "columnName": "difficulty_high",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "difficulty.rhythm",
+            "columnName": "difficulty_rhythm",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "difficulty.pace",
+            "columnName": "difficulty_pace",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "difficulty.pitch",
+            "columnName": "difficulty_pitch",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "difficulty.tension",
+            "columnName": "difficulty_tension",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "originalRange.highest",
+            "columnName": "range_highest",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "originalRange.lowest",
+            "columnName": "range_lowest",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "originalRange.sourceNote",
+            "columnName": "range_sourceNote",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "spotify.trackId",
+            "columnName": "spotify_trackId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "spotify.url",
+            "columnName": "spotify_url",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "spotify.album",
+            "columnName": "spotify_album",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "spotify.artworkUrl",
+            "columnName": "spotify_artworkUrl",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "stores",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_stores_name",
+            "unique": true,
+            "columnNames": [
+              "name"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_stores_name` ON `${TABLE_NAME}` (`name`)"
+          }
+        ]
+      },
+      {
+        "tableName": "machines",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_machines_name",
+            "unique": true,
+            "columnNames": [
+              "name"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_machines_name` ON `${TABLE_NAME}` (`name`)"
+          }
+        ]
+      },
+      {
+        "tableName": "microphones",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_microphones_name",
+            "unique": true,
+            "columnNames": [
+              "name"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_microphones_name` ON `${TABLE_NAME}` (`name`)"
+          }
+        ]
+      },
+      {
+        "tableName": "sessions",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `startedAt` TEXT NOT NULL, `storeId` TEXT, `machineId` TEXT, `micId` TEXT, `environmentRating` INTEGER, PRIMARY KEY(`id`), FOREIGN KEY(`storeId`) REFERENCES `stores`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION , FOREIGN KEY(`machineId`) REFERENCES `machines`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION , FOREIGN KEY(`micId`) REFERENCES `microphones`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startedAt",
+            "columnName": "startedAt",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "storeId",
+            "columnName": "storeId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "machineId",
+            "columnName": "machineId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "micId",
+            "columnName": "micId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "environmentRating",
+            "columnName": "environmentRating",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_sessions_storeId",
+            "unique": false,
+            "columnNames": [
+              "storeId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_sessions_storeId` ON `${TABLE_NAME}` (`storeId`)"
+          },
+          {
+            "name": "index_sessions_machineId",
+            "unique": false,
+            "columnNames": [
+              "machineId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_sessions_machineId` ON `${TABLE_NAME}` (`machineId`)"
+          },
+          {
+            "name": "index_sessions_micId",
+            "unique": false,
+            "columnNames": [
+              "micId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_sessions_micId` ON `${TABLE_NAME}` (`micId`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "stores",
+            "onDelete": "NO ACTION",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "storeId"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "machines",
+            "onDelete": "NO ACTION",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "machineId"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "microphones",
+            "onDelete": "NO ACTION",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "micId"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "recordings",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `songId` TEXT NOT NULL, `sessionId` TEXT, `type` TEXT NOT NULL, `recordedAt` TEXT NOT NULL, `durationMs` INTEGER NOT NULL, `filePath` TEXT NOT NULL, `skillRating` INTEGER, `pitchRating` INTEGER, `purposeTags` TEXT NOT NULL, `markers` TEXT NOT NULL, `keyShift` INTEGER NOT NULL, `takeNumber` INTEGER NOT NULL, `audio_channels` TEXT NOT NULL, `audio_gainMode` TEXT NOT NULL, `audio_sampleRateHz` INTEGER NOT NULL, `audio_bitrateKbps` INTEGER NOT NULL, `audio_appliedGainDb` REAL, PRIMARY KEY(`id`), FOREIGN KEY(`songId`) REFERENCES `songs`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION , FOREIGN KEY(`sessionId`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "songId",
+            "columnName": "songId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sessionId",
+            "columnName": "sessionId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "type",
+            "columnName": "type",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "recordedAt",
+            "columnName": "recordedAt",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "durationMs",
+            "columnName": "durationMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "filePath",
+            "columnName": "filePath",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "skillRating",
+            "columnName": "skillRating",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "pitchRating",
+            "columnName": "pitchRating",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "purposeTags",
+            "columnName": "purposeTags",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "markers",
+            "columnName": "markers",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "keyShift",
+            "columnName": "keyShift",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "takeNumber",
+            "columnName": "takeNumber",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "audio.channels",
+            "columnName": "audio_channels",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "audio.gainMode",
+            "columnName": "audio_gainMode",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "audio.sampleRateHz",
+            "columnName": "audio_sampleRateHz",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "audio.bitrateKbps",
+            "columnName": "audio_bitrateKbps",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "audio.appliedGainDb",
+            "columnName": "audio_appliedGainDb",
+            "affinity": "REAL"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_recordings_songId_type_takeNumber",
+            "unique": true,
+            "columnNames": [
+              "songId",
+              "type",
+              "takeNumber"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_recordings_songId_type_takeNumber` ON `${TABLE_NAME}` (`songId`, `type`, `takeNumber`)"
+          },
+          {
+            "name": "index_recordings_sessionId",
+            "unique": false,
+            "columnNames": [
+              "sessionId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_recordings_sessionId` ON `${TABLE_NAME}` (`sessionId`)"
+          },
+          {
+            "name": "index_recordings_filePath",
+            "unique": true,
+            "columnNames": [
+              "filePath"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_recordings_filePath` ON `${TABLE_NAME}` (`filePath`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "songs",
+            "onDelete": "NO ACTION",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "songId"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "sessions",
+            "onDelete": "NO ACTION",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "sessionId"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '207eef51102fdb8a3528b9f936194c90')"
+    ]
+  }
+}

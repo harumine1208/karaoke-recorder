@@ -1,5 +1,8 @@
 package com.karaokerecorder.app
 
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.PrimaryKey
 import java.time.OffsetDateTime
 
 enum class Rating(val value: Int) {
@@ -52,8 +55,10 @@ data class Song(
     val bpm: Double? = null,
 )
 
-data class Store(val id: String, val name: String)
-data class Machine(val id: String, val name: String)
+@Entity(tableName = "stores", indices = [Index(value = ["name"], unique = true)])
+data class Store(@PrimaryKey val id: String, val name: String)
+@Entity(tableName = "machines", indices = [Index(value = ["name"], unique = true)])
+data class Machine(@PrimaryKey val id: String, val name: String)
 enum class MicType { WIRED, WIRELESS, UNKNOWN }
 
 data class Mic(

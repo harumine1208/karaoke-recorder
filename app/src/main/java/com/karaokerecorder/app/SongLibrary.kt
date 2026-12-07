@@ -77,7 +77,8 @@ private val ratingNames = listOf("総合難易度", "完成度", "一般受け")
 private val allRatings = intArrayOf(1, 5, 1, 5, 1, 5)
 
 @Composable
-internal fun SongLibrary(model: RecorderViewModel, modifier: Modifier = Modifier) {
+internal fun SongLibrary(model: RecorderViewModel, modifier: Modifier = Modifier, artist: String? = null, back: () -> Unit = {}) {
+    var addSong by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var sort by rememberSaveable { mutableStateOf(SongSort.RECENT) }
     var ascending by rememberSaveable { mutableStateOf(false) }
@@ -88,7 +89,7 @@ internal fun SongLibrary(model: RecorderViewModel, modifier: Modifier = Modifier
     val collator = remember { Collator.getInstance(Locale.JAPANESE) }
     val now = OffsetDateTime.now()
     val takesBySong = remember(model.recordings) { model.recordings.groupBy { it.songId } }
-    val results = model.songs.map { LibraryEntry(it, takesBySong[it.id].orEmpty()) }
+    val results = model.songs.filter { artist == null || it.artist == artist }.map { LibraryEntry(it, takesBySong[it.id].orEmpty()) }
         .filter {
             it.song.title.contains(query.trim(), ignoreCase = true) ||
                 it.song.artist.contains(query.trim(), ignoreCase = true)
@@ -120,7 +121,11 @@ internal fun SongLibrary(model: RecorderViewModel, modifier: Modifier = Modifier
                 Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("全曲", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                if (artist != null) TextButton(onClick = back) { Text("アーティスト一覧") }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(artist ?: "全曲", Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                    TextButton(onClick = { addSong = true }, enabled = model.libraryReady) { Text("曲を追加") }
+                }
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
@@ -168,13 +173,21 @@ internal fun SongLibrary(model: RecorderViewModel, modifier: Modifier = Modifier
             }
         }
         if (results.isEmpty()) {
-            item { Text("条件に合う曲がありません", Modifier.padding(20.dp)) }
+            item {
+                val empty = when {
+                    !model.libraryReady -> "曲を読み込み中…"
+                    model.songs.isEmpty() -> "曲を追加すると録音を始められます"
+                    else -> "条件に合う曲がありません"
+                }
+                Text(empty, Modifier.padding(20.dp))
+            }
         }
         items(results, key = { it.song.id }) { entry ->
             LibraryRow(entry) { model.openSong(entry.song) }
         }
     }
 
+    if (addSong) SongEditor(null, artist.orEmpty(), model) { addSong = false }
     if (showFilters) {
         RatingFilters(ranges, older, onDismiss = { showFilters = false }) { applied, old ->
             ranges = applied

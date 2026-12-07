@@ -1,6 +1,5 @@
 package com.karaokerecorder.app
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -31,6 +29,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -38,7 +37,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -48,9 +46,6 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.roundToInt
-import kotlin.math.sin
 
 @Composable
 internal fun RecordingScreen(song: Song, draft: RecordingDraft, model: RecorderViewModel) {
@@ -61,6 +56,7 @@ internal fun RecordingScreen(song: Song, draft: RecordingDraft, model: RecorderV
             delay(100)
         }
     }
+    val levels = model.capture?.levels?.collectAsState()?.value ?: AudioLevels()
     val haptic = LocalHapticFeedback.current
 
     Surface(Modifier.fillMaxSize(), color = if (model.locked) Color.Black else MaterialTheme.colorScheme.surface) {
@@ -88,11 +84,11 @@ internal fun RecordingScreen(song: Song, draft: RecordingDraft, model: RecorderV
                         if (wide) {
                             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                                 Column(Modifier.weight(1f)) { RecordingHeader(song, draft, model, elapsed) }
-                                Column(Modifier.weight(1f)) { SignalPreview(draft.type.channels, elapsed) }
+                                Column(Modifier.weight(1f)) { SignalPreview(draft, elapsed, levels) }
                             }
                         } else {
                             RecordingHeader(song, draft, model, elapsed)
-                            SignalPreview(draft.type.channels, elapsed)
+                            SignalPreview(draft, elapsed, levels)
                         }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
@@ -122,8 +118,7 @@ private fun RecordingHeader(song: Song, draft: RecordingDraft, model: RecorderVi
     Column(Modifier.fillMaxWidth().padding(bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.size(9.dp).background(RecordingRed, CircleShape))
-            Text("録音中", style = MaterialTheme.typography.labelLarge, color = Color(0xFFFF7777))
-            Text("シミュレーション", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if (model.recordingBusy) "処理中…" else "録音中", style = MaterialTheme.typography.labelLarge, color = Color(0xFFFF7777))
         }
         Text(
             elapsed.durationLabel(),
@@ -134,7 +129,7 @@ private fun RecordingHeader(song: Song, draft: RecordingDraft, model: RecorderVi
         Text(song.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Text("${song.artist}　${draft.type.label} / キー ${draft.keyShift.keyLabel()}", style = MaterialTheme.typography.bodyMedium)
         Text(
-            "${model.environmentLabel(draft.sessionId)} / ${model.micLabel(draft.sessionId)}",
+            draft.environment?.label() ?: "環境未設定",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -142,10 +137,9 @@ private fun RecordingHeader(song: Song, draft: RecordingDraft, model: RecorderVi
 }
 
 @Composable
-private fun SignalPreview(channels: AudioChannels, elapsed: Long) {
-    val phase = elapsed / 340f
-    val right = channels == AudioChannels.STEREO
-    val waveform = Color(0xFFB4B4B4)
+private fun SignalPreview(draft: RecordingDraft, elapsed: Long, levels: AudioLevels) {
+    val channels = draft.type.channels
+    val stereo = channels == AudioChannels.STEREO
     val estimatedMb = elapsed / 1000.0 * channels.bitrateKbps / 8000
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -153,30 +147,21 @@ private fun SignalPreview(channels: AudioChannels, elapsed: Long) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Canvas(Modifier.fillMaxWidth().height(68.dp)) {
-                val center = size.height / 2
-                drawLine(waveform.copy(alpha = 0.22f), Offset(0f, center), Offset(size.width, center), 1.dp.toPx())
-                val bars = (size.width / 5.dp.toPx()).roundToInt().coerceAtLeast(2)
-                for (index in 0 until bars) {
-                    val x = size.width * (index + 0.5f) / bars
-                    val amplitude = (0.12f + 0.78f * abs(sin(index * 0.49f + phase) * sin(index * 0.23f - phase))) * center
-                    drawLine(waveform, Offset(x, center - amplitude), Offset(x, center + amplitude), 2.dp.toPx())
-                }
-            }
-            Meter(if (right) "L" else "MONO", -8 + (sin(phase) * 3).roundToInt())
-            if (right) Meter("R", -10 + (sin(phase + 0.8f) * 3).roundToInt())
-            Text("ピーク −5 dB / クリップ 0 回", style = MaterialTheme.typography.labelSmall)
+            Meter(if (stereo) "L" else "MONO", levels.leftDb)
+            if (stereo) Meter("R", levels.rightDb)
+            Text("ピーク ${levels.peakDb} dBFS / クリップ ${levels.clippedBlocks}",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (levels.clippedBlocks > 0) Color(0xFFFF7777) else MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
     Text(
-        "ゲイン オート　${channels.label} 48 kHz　" + String.format(Locale.ROOT, "%.1f MB（概算）", estimatedMb),
+        "ゲイン ${draft.gain.label} " + String.format(Locale.ROOT, "%+.1f dB　%s 48 kHz　%.1f MB（概算）",
+            levels.gainDb, channels.label, estimatedMb),
         Modifier.padding(top = 8.dp),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    if (right) {
-        Text("ステレオ録音ではスマホを横向きに置く", style = MaterialTheme.typography.bodySmall)
-    }
+    if (stereo) Text("ステレオ録音ではスマホを横向きに置く", style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
@@ -184,7 +169,7 @@ private fun Meter(channel: String, db: Int) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(channel, Modifier.width(38.dp), style = MaterialTheme.typography.labelSmall)
         LinearProgressIndicator(
-            progress = { (db + 30) / 30f },
+            progress = { ((db + 60) / 60f).coerceIn(0f, 1f) },
             modifier = Modifier.weight(1f),
             trackColor = Color(0xFF474747),
         )
@@ -196,19 +181,20 @@ private fun Meter(channel: String, db: Int) {
 private fun RecordControls(draft: RecordingDraft, model: RecorderViewModel, addMarker: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton(onClick = addMarker) {
+            TextButton(onClick = addMarker, enabled = !model.recordingBusy) {
                 Text(if (draft.markers.isEmpty()) "マーカー" else "マーカー ${draft.markers.size}")
             }
             Row {
-                TextButton(onClick = model::rotate) { Text("回転") }
-                TextButton(onClick = model::lock) { Text("ロック") }
+                TextButton(onClick = model::rotate, enabled = !model.recordingBusy) { Text("回転") }
+                TextButton(onClick = model::lock, enabled = !model.recordingBusy) { Text("ロック") }
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            TextButton(onClick = { model.ask(RecordingConfirmation.DISCARD) }) { Text("中止") }
-            OutlinedButton(onClick = { model.ask(RecordingConfirmation.RETAKE) }) { Text("リテイク") }
+            TextButton(onClick = { model.ask(RecordingConfirmation.DISCARD) }, enabled = !model.recordingBusy) { Text("中止") }
+            OutlinedButton(onClick = { model.ask(RecordingConfirmation.RETAKE) }, enabled = !model.recordingBusy) { Text("リテイク") }
             Button(
                 onClick = model::stop,
+                enabled = !model.recordingBusy,
                 modifier = Modifier.weight(1f),
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB72828), contentColor = Color.White),
             ) { Text("停止して保存") }

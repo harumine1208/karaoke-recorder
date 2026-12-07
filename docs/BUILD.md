@@ -1,37 +1,25 @@
-# 第0段階のビルドと配布
+# karaoke-recorder のビルドと配布
 
-Android SDK Platform 36 と Build Tools 35.0.0、JDK 17 または 21 を用意し、`ANDROID_HOME` または Android Studio の SDK 設定で SDK を指定する。GitHub Actions は JDK 17 を使う。
+Android SDK Platform 36、Build Tools 35.0.0、JDK 17 を用意し、`ANDROID_HOME` または Android Studio の設定で SDK を指定する。
 
 ```sh
 ./gradlew :app:assembleDebug :app:assembleRelease :app:lintDebug
 ```
 
-- 端末で確認する APK は `app/build/outputs/apk/debug/app-debug.apk`。
-- GitHub Actions は push と pull request でビルドと lint を実行し、デバッグ APK を実行結果に添付する。タグの push では未署名の `karaoke-recorder-unsigned.apk` を同じタグの GitHub Release に添付する。新規 Release はプレリリースとして作成する。
-- 配布用署名を有効にする段階で、同一の配布用鍵を継続して使う。GitHub Actions の Secrets 名は `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` を仮置きとする。署名ジョブに接続する際はキーストアをランナーの一時領域に復元し、署名済み APK の検証後に添付する。実値をリポジトリ、成果物、ログに残さない。
-- ジャケットは同梱のサンプル画像。追加テイク、評価、選んだ環境はメモリに保持する。Room は将来の索引用として想定している。
+デバッグ APK は `app/build/outputs/apk/debug/app-debug.apk`。GitHub Actions が `v*` タグをビルドし、登録済みの配布鍵で署名した `karaoke-recorder.apk` を GitHub Release に添付する。Obtainium の更新では同じアプリ ID と署名を使う。
 
-## m4a メタデータの候補
+## 保存と復元
 
-| 候補 | カスタムタグとチャプター | 検証時の論点 |
-| --- | --- | --- |
-| MP4v2（C/C++） | iTunes 形式の freeform タグに UTF-8 の JSON を格納できる。QuickTime 形式・Nero 形式のチャプターを操作する API がある。[iTMF API](https://mp4v2.org/api/group__mp4__itmf__generic.html) · [チャプター API](https://mp4v2.org/api/group__mp4__chapter.html) | Android NDK でのビルド、JNI、ライセンス条件を確認する。 |
-| FFmpeg / libavformat | MOV/MP4 muxer の `use_metadata_tags` で任意のキーを `mdta` に書ける。FFmetadata 経由でチャプターを渡せる。[公式フォーマット文書](https://www.ffmpeg.org/ffmpeg-formats.html) | 音声をコピーした試作の比較基準にする。標準タグやカバーアートを読むプレイヤーとの互換性は、`mdta` 使用時にも検証する。 |
+- 録音はアプリ固有の外部ストレージの `KaraokeRecorder/<アーティスト>/<曲>/` に保存する。ファイル名は内部IDを使う。曲の編集後は次回から新しい名前のフォルダに保存し、以前のテイクへの参照を保つ。
+- m4a に標準タグ、日本語コメント、`com.karaokerecorder.app:karaoke_recording` の MP4 freeform タグを入れる。JSON エンベロープは `karaoke-recorder/recording` と `schema_version` を含む。曲・録音・セッションのIDはパスから独立する。項目は任意・追加可能とし、既存の意味を変える場合は新しい項目を使う。
+- タグの更新は同じフォルダの一時コピーを作ってから原子的に置き換える。既知の項目を更新し、未知の JSON 項目を引き継ぐ。既存バージョンより新しいエンベロープについても、バージョン番号を維持する。
+- 「設定 → 録音フォルダから索引を復元」で未登録の録音を追加できる。メタデータから曲・テイク・環境を復元し、構造化タグがないファイルでは標準タグ、フォルダ、音声のチャンネル数とファイル日時を使う。録音前の曲やセッションと曲の評価履歴は、同じ保存ルート内のバージョン付きカタログに保存する。
+- Room のスキーマは `app/schemas/` に履歴を残す。今後の変更では既存スキーマからのマイグレーションを定義する。
 
-次段階では日本語コメントとバージョン付き JSON、時刻付きのマーカーを持つ m4a を試作する。`ffprobe -v error -show_format -show_chapters -of json <試作ファイル>` で読み取り、更新前後で AAC パケットのハッシュと時刻を比較する。Android のプレイヤーで標準タグを、実際にファイルを渡す AI でコメントと JSON の読み取りを確認する。[ffprobe のオプション](https://www.ffmpeg.org/ffprobe.html)
+標準タグ・日本語コメント・JSON と AAC の形式は次のコマンドで確認できる。
 
-## 試作の既定値
+```sh
+ffprobe -v error -show_format -show_streams -of json <録音ファイル.m4a>
+```
 
-- 難易度のピッチは音程の跳躍・取りにくさ、テンションは曲の勢い・声の張り・盛り上がりの強さ。完成度は手動評価。
-- 将来の再生キューは曲画面ではその曲の表示中のテイク、ベスト一覧では各曲のベストテイクを使う想定。
-
-## ダミージャケット
-
-ImageGen で生成した4点を `app/src/main/assets/artwork/` に同梱した。
-
-<details>
-<summary>画像生成に使ったプロンプト</summary>
-
-> Create a single text-free 2×2 contact sheet of four different original square album-jacket photos for a karaoke diary demo. Exact equal quadrants, edge-to-edge without borders, each independently composed to form a finished cover when separated. Top left: Japanese rural railway crossing on a quiet midsummer day under powder blue sky with cumulus and dark green tree silhouettes. Top right: deep dusty plum shadows on a concrete stairwell, warm wedge of early morning light. Bottom left: indigo coasts and luminous teal waves seen from a bluff, mist and blue hour. Bottom right: golden sunlight through a late-autumn Japanese woodland. Analog Japanese indie editorial photography, subtle film grain, restrained color, strong readable compositions at thumbnail size. No people, no lettering, no logos, no existing album artwork.
-
-</details>
+Android 実機では録音時にマイクを許可し、練習／レコを各1件保存する。リテイクと中止の後に番号が連続すること、曲画面から再生・一時停止・シークができること、画面オフでも通知から再生を操作できることを確認する。

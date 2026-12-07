@@ -1,6 +1,15 @@
 package com.karaokerecorder.app
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.content.pm.ActivityInfo
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -30,10 +39,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.ViewModelProvider
 
@@ -86,7 +95,21 @@ class MainActivity : ComponentActivity() {
                 }
             }
             MaterialTheme(colorScheme = if (recording) RecordingColors else LightColors) {
-                KaraokeApp(model)
+                val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                    if (granted) model.start() else model.showMessage("録音にはマイクの許可が必要です。端末のアプリ設定からも許可できます")
+                }
+                val message = model.message
+                LaunchedEffect(message) {
+                    if (message != null) {
+                        Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+                        model.clearMessage()
+                    }
+                }
+                KaraokeApp(model) {
+                    if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        model.start()
+                    } else microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+                }
             }
         }
     }
@@ -100,8 +123,9 @@ private enum class Tab(val label: String, val icon: ImageVector) {
 }
 
 @Composable
-private fun KaraokeApp(model: RecorderViewModel) {
+private fun KaraokeApp(model: RecorderViewModel, startRecording: () -> Unit) {
     var tab by rememberSaveable { mutableStateOf(Tab.SONGS) }
+    var artist by rememberSaveable { mutableStateOf<String?>(null) }
     val song = model.songs.find { it.id == model.selectedSongId }
     val active = model.draft
     when {
@@ -113,17 +137,18 @@ private fun KaraokeApp(model: RecorderViewModel) {
         }
         song != null -> {
             BackHandler(onBack = model::closeSong)
-            SongScreen(song, model)
+            SongScreen(song, model, startRecording)
         }
         else -> {
-            BackHandler(tab != Tab.SONGS) { tab = Tab.SONGS }
+            var environment by rememberSaveable { mutableStateOf(false) }
+            BackHandler(tab != Tab.SONGS) { if (artist != null) artist = null else tab = Tab.SONGS }
             Scaffold(
                 bottomBar = {
                     NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest) {
                         Tab.entries.forEach { item ->
                             NavigationBarItem(
                                 selected = item == tab,
-                                onClick = { tab = item },
+                                onClick = { tab = item; artist = null },
                                 icon = { Icon(item.icon, contentDescription = null) },
                                 label = { Text(item.label) },
                             )
@@ -131,20 +156,34 @@ private fun KaraokeApp(model: RecorderViewModel) {
                     }
                 },
             ) { padding ->
-                if (tab == Tab.SONGS) {
-                    SongLibrary(model, Modifier.padding(padding))
-                } else {
-                    Column(
-                        Modifier.fillMaxSize().padding(padding),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Icon(tab.icon, contentDescription = null)
-                        Text(tab.label, style = MaterialTheme.typography.headlineSmall)
-                        Text("準備中", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val content = Modifier.padding(padding)
+                when (tab) {
+                    Tab.SONGS -> SongLibrary(model, content)
+                    Tab.ARTISTS -> {
+                        val selected = artist
+                        if (selected == null) ArtistList(model, content) { artist = it }
+                        else SongLibrary(model, content, selected) { artist = null }
+                    }
+                    Tab.SESSIONS -> SessionList(model, content) { environment = true }
+                    Tab.SETTINGS -> Column(content.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("設定", style = MaterialTheme.typography.headlineLarge)
+                        GainSettings(model)
+                        Button(onClick = model::restoreLibrary, enabled = !model.savingLibrary && model.libraryReady) {
+                            Text(if (model.savingLibrary) "読み込み中…" else "録音フォルダから索引を復元")
+                        }
                     }
                 }
             }
+            if (environment) EnvironmentDialog(model) { environment = false }
         }
+    }
+    if (model.pendingSave != null && !model.recordingBusy) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("録音の保存に失敗しました") },
+            text = { Text("もう一度保存するか、この録音を破棄してください。") },
+            confirmButton = { TextButton(onClick = model::retrySave) { Text("保存を再試行") } },
+            dismissButton = { TextButton(onClick = model::discardPending) { Text("破棄") } },
+        )
     }
 }
