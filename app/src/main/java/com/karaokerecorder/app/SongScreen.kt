@@ -348,9 +348,9 @@ private fun TakeDetails(take: Recording, model: RecorderViewModel, playFrom: (Lo
     var pitch by rememberSaveable(take.id) { mutableStateOf(take.pitchRating) }
     var best by rememberSaveable(take.id) { mutableStateOf(take.isBest) }
     var purposes by rememberSaveable(take.id) { mutableStateOf(take.purposeTags.toList()) }
-    var positions by rememberSaveable(take.id) { mutableStateOf(ArrayList(take.markers.map { it.positionMs })) }
-    var labels by rememberSaveable(take.id) { mutableStateOf(ArrayList(take.markers.map { it.label })) }
-    var memos by rememberSaveable(take.id) { mutableStateOf(ArrayList(take.markers.map { it.memo })) }
+    var positions by rememberSaveable(take.id) { mutableStateOf<List<Long>>(take.markers.map { it.positionMs }) }
+    var labels by rememberSaveable(take.id) { mutableStateOf<List<String>>(take.markers.map { it.label }) }
+    var memos by rememberSaveable(take.id) { mutableStateOf<List<String>>(take.markers.map { it.memo }) }
     AlertDialog(
         onDismissRequest = model::dismissRating,
         title = { Text("${take.type.label} #${take.takeNumber}の評価") },
@@ -376,9 +376,9 @@ private fun TakeDetails(take: Recording, model: RecorderViewModel, playFrom: (Lo
                 }
                 if (model.playback.takeId == take.id) {
                     TextButton(onClick = {
-                        positions = ArrayList(positions + model.playback.positionMs.coerceAtMost(take.durationMs))
-                        labels = ArrayList(labels + "")
-                        memos = ArrayList(memos + "")
+                        positions = positions + model.playback.positionMs.coerceAtMost(take.durationMs)
+                        labels = labels + ""
+                        memos = memos + ""
                     }) { Text("再生位置にマーカーを追加") }
                 }
                 positions.forEachIndexed { index, position ->
@@ -388,13 +388,13 @@ private fun TakeDetails(take: Recording, model: RecorderViewModel, playFrom: (Lo
                     }
                     OutlinedTextField(
                         value = labels[index],
-                        onValueChange = { label -> labels = ArrayList(labels.mapIndexed { i, value -> if (i == index) label else value }) },
+                        onValueChange = { label -> labels = labels.mapIndexed { i, value -> if (i == index) label else value } },
                         label = { Text("ラベル（サビ・ミスなど）") },
                         singleLine = true,
                     )
                     OutlinedTextField(
                         value = memos[index],
-                        onValueChange = { memo -> memos = ArrayList(memos.mapIndexed { i, value -> if (i == index) memo else value }) },
+                        onValueChange = { memo -> memos = memos.mapIndexed { i, value -> if (i == index) memo else value } },
                         label = { Text("メモ") },
                     )
                 }

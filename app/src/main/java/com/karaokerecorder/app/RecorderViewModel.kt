@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -207,18 +208,21 @@ internal class RecorderViewModel(private val app: Application) : AndroidViewMode
 
     fun selectType(type: RecordingType) {
         this.type = type
-        prefs.edit().putString("type", type.name).apply()
+        prefs.edit { putString("type", type.name) }
     }
 
     fun setGain(mode: GainMode, db: Int) {
         gainMode = mode
         manualDb = db
-        prefs.edit().putBoolean("auto_gain", mode == GainMode.AUTO).putInt("manual_db", db).apply()
+        prefs.edit {
+            putBoolean("auto_gain", mode == GainMode.AUTO)
+            putInt("manual_db", db)
+        }
     }
 
     fun selectEnvironment(sessionId: String?) {
         selectedSessionId = sessionId
-        prefs.edit().putString("session", sessionId).apply()
+        prefs.edit { putString("session", sessionId) }
     }
 
     fun resumeEnvironment(session: Session, onSaved: () -> Unit) {
