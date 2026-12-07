@@ -1,0 +1,75 @@
+name: Android APK
+
+on:
+  push:
+    branches: ['**']
+    tags: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+      - name: Build APKs and run lint
+        run: ./gradlew --no-daemon :app:assembleDebug :app:assembleRelease :app:lintDebug
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: karaoke-recorder-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - name: Upload unsigned release APK
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: karaoke-recorder-release
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: android-release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: karaoke-recorder-release
+          path: dist
+      - name: Attach APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          apk=dist/karaoke-recorder-unsigned.apk
+          mv dist/app-release-unsigned.apk "$apk"
+          if assets=$(gh release view --json assets --jq '.assets[].name' -- "$TAG"); then
+            if ! grep -Fxq "${apk##*/}" <<< "$assets"; then
+              gh release upload -- "$TAG" "$apk"
+            fi
+          else
+            gh release create --verify-tag --prerelease \
+              --notes '第0段階の未署名 APK です。端末にインストールするには署名が必要です。' \
+              -- "$TAG" "$apk"
+          fi
